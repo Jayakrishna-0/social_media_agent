@@ -91,13 +91,14 @@ class PostFormatterAgent(SocialAgent):
             return truncate_weighted(text, limit), "Text truncated to fit the platform limit"
         return truncate_at_sentence(text, limit), "Text truncated to fit the platform limit"
 
-    def _prepare_image(self, image: Optional[ImageResult], platform: Platform) -> tuple[Optional[str], Optional[str]]:
+    def prepare_image(self, image: Optional[ImageResult], platform: Platform) -> tuple[Optional[str], Optional[str]]:
         """Return (project-relative path or None, warning)."""
         if image is None or image.status not in (ImageStatus.GENERATED, ImageStatus.UPLOADED_REUSED) or not image.path:
             return None, None
         rules = PLATFORM_RULES[platform]
         try:
-            path = resolve_project_path(image.path, [self.settings.generated_images_dir, self.settings.upload_dir])
+            # the picture made in this platform's shape, else the main one
+            path = resolve_project_path(image.variants.get(platform.value) or image.path, [self.settings.generated_images_dir, self.settings.upload_dir])
             converted = convert_for_platform(path, rules.max_image_bytes, set(rules.image_mimes))
         except (UnsafePathError, InvalidImageError, OSError) as exc:
             return None, f"{platform.value}: image dropped ({exc})"
@@ -127,7 +128,7 @@ class PostFormatterAgent(SocialAgent):
             tags = " ".join(hashtags)
             body, note = await self._fit(body, rules.max_text_chars - (len(tags) + 2 if tags else 0))
             text = compose(body, hashtags)
-            image_path, img_warning = self._prepare_image(data.image, Platform.LINKEDIN)
+            image_path, img_warning = self.prepare_image(data.image, Platform.LINKEDIN)
             for w in (note, img_warning):
                 if w:
                     result.warnings.append(f"linkedin: {w}" if not w.startswith("linkedin") else w)
@@ -142,7 +143,7 @@ class PostFormatterAgent(SocialAgent):
 
         if Platform.WHATSAPP in data.platforms:
             rules = PLATFORM_RULES[Platform.WHATSAPP]
-            image_path, img_warning = self._prepare_image(data.image, Platform.WHATSAPP)
+            image_path, img_warning = self.prepare_image(data.image, Platform.WHATSAPP)
             wa_tags = hashtags[:3]
             limit = rules.max_caption_chars if image_path else rules.max_text_chars
             tags = " ".join(wa_tags)
@@ -163,7 +164,7 @@ class PostFormatterAgent(SocialAgent):
 
         if Platform.INSTAGRAM in data.platforms:
             rules = PLATFORM_RULES[Platform.INSTAGRAM]
-            image_path, img_warning = self._prepare_image(data.image, Platform.INSTAGRAM)
+            image_path, img_warning = self.prepare_image(data.image, Platform.INSTAGRAM)
             ig_tags = hashtags[:INSTAGRAM_MAX_HASHTAGS]
             tags = " ".join(ig_tags)
             body = normalize_whitespace(strip_markdown(data.captions.instagram_caption or data.captions.linkedin_caption))
@@ -182,7 +183,7 @@ class PostFormatterAgent(SocialAgent):
 
         if Platform.TWITTER in data.platforms:
             limit = self.settings.twitter_max_chars
-            image_path, img_warning = self._prepare_image(data.image, Platform.TWITTER)
+            image_path, img_warning = self.prepare_image(data.image, Platform.TWITTER)
             tw_tags = hashtags[:TWITTER_MAX_HASHTAGS]
             tags = " ".join(tw_tags)
             body = normalize_whitespace(strip_markdown(data.captions.twitter_text or data.captions.whatsapp_message))

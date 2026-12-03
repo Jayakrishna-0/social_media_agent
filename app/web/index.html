@@ -6,6 +6,7 @@
   <title>Social Post Studio</title>
   <link rel="stylesheet" href="/static/styles.css">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='32' y2='32' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0' stop-color='%236d28d9'/%3E%3Cstop offset='1' stop-color='%23db2777'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8' fill='url%28%23g%29'/%3E%3Cpath d='M21.5 9.5h-8a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7h-8' fill='none' stroke='white' stroke-width='3.2' stroke-linecap='round'/%3E%3Ccircle cx='24' cy='9.5' r='2' fill='%23fde68a'/%3E%3C/svg%3E">
+  <script src="/static/preview.js" defer></script>
   <script src="/static/app.js" defer></script>
 </head>
 <body class="logged-out">
@@ -207,24 +208,26 @@
               <label class="platform" data-platform="linkedin">
                 <input type="checkbox" name="platforms" value="linkedin" checked>
                 <span class="platform-badge pf-linkedin">in</span>
-                <span class="platform-text"><strong>LinkedIn</strong><small>Professional post</small></span>
+                <span class="platform-text"><strong>LinkedIn</strong><small>Professional post · 4:5 image</small></span>
               </label>
               <label class="platform" data-platform="whatsapp">
                 <input type="checkbox" name="platforms" value="whatsapp">
                 <span class="platform-badge pf-whatsapp">W</span>
-                <span class="platform-text"><strong>WhatsApp</strong><small>Selected groups</small></span>
+                <span class="platform-text"><strong>WhatsApp</strong><small>Selected groups · 1:1 image</small></span>
               </label>
               <label class="platform" data-platform="instagram">
                 <input type="checkbox" name="platforms" value="instagram">
                 <span class="platform-badge pf-instagram">IG</span>
-                <span class="platform-text"><strong>Instagram</strong><small>Needs an image</small></span>
+                <span class="platform-text"><strong>Instagram</strong><small>Needs an image · 4:5</small></span>
               </label>
               <label class="platform" data-platform="twitter">
                 <input type="checkbox" name="platforms" value="twitter">
                 <span class="platform-badge pf-twitter">X</span>
-                <span class="platform-text"><strong>X (Twitter)</strong><small>Short post</small></span>
+                <span class="platform-text"><strong>X (Twitter)</strong><small>Short post · 16:9 image</small></span>
               </label>
             </div>
+            <div id="format-picker" class="subpanel format-picker" hidden></div>
+            <div id="image-model-picker" class="subpanel format-picker" hidden></div>
             <div id="whatsapp-groups" class="subpanel" hidden>
               <p class="subpanel-title">WhatsApp groups</p>
               <div id="group-list" class="group-list"></div>
@@ -407,6 +410,7 @@
             </div>
             <h3>Your post will appear here</h3>
             <p>You’ll see each step as it happens, then a preview for every platform.</p>
+            <div id="draft-preview" class="draft-preview" aria-label="Preview of your post by channel"></div>
           </div>
           <div id="result-body" hidden></div>
         </aside>

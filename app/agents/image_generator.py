@@ -4,6 +4,7 @@ Rules: an uploaded image is never silently replaced; a failure is never reported
 """
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import difflib
 import io
@@ -18,11 +19,14 @@ from app.agents.base import SocialAgent, coerce_output
 from app.schemas.input_schema import ImageMode
 from app.schemas.post_schema import ImagePrompt, ImageResult, ImageStatus, ImageTextRead
 from app.utils.token_usage import record_usage
-from app.tools.image_tools import ImageProvider, store_generated_image
+from app.tools.image_providers import ImageProviderRegistry
+from app.tools.image_tools import ImageEditUnsupported, ImageProvider, store_generated_image
+from app.utils.image_models import ImageChoiceError
 from app.tools.website_tools import fetch_logo
-from app.utils.file_handler import UnsafePathError, safe_join, to_project_relative
+from app.utils.file_handler import UnsafePathError, resolve_project_path, safe_join, to_project_relative
 from app.utils.logger import get_logger
-from app.utils.media_handler import CORNERS, InvalidImageError, add_logo, inspect_image_bytes
+from app.utils.aspects import native_size
+from app.utils.media_handler import CORNERS, InvalidImageError, add_logo, cover_to_size, ensure_size, inspect_image_bytes
 from app.utils.retry_handler import retry_async
 
 log = get_logger(__name__)
@@ -42,6 +46,7 @@ class ImageInput(BaseModel):
     brand_color: Optional[str] = None  # validated hex colour from the website
     logo_urls: list[str] = []  # the website's real logo candidates; composited onto poster/ad images
     user_request: Optional[str] = None  # the user's own words: what they asked for comes first
+    sizes: dict[str, str] = {}  # platform -> "WIDTHxHEIGHT": one image is made per distinct shape
 
 
 
@@ -276,17 +281,28 @@ class ImageGeneratorAgent(SocialAgent):
         "The user's request comes first: if it says what the image should show, plan exactly that.",
     ]
 
-    def __init__(self, *args, provider: Optional[ImageProvider] = None, **kwargs):
+    def __init__(self, *args, provider: Optional[ImageProvider] = None, providers: Optional[ImageProviderRegistry] = None, **kwargs):
         super().__init__(*args, **kwargs)
-        self.provider = provider
+        self.provider = provider  # the default image model (what a post gets when it chose none)
+        self.providers = providers or ImageProviderRegistry(self.settings, default=provider)
 
-    def _reuse_upload(self, filename: str) -> ImageResult:
+    def provider_for(self, selection: Optional[tuple[Optional[str], Optional[str]]] = None) -> Optional[ImageProvider]:
+        """The image model a post chose ((provider, model); (None, None) = the default).
+
+        Raises ImageChoiceError when the choice is unknown or the server has no key for it; the choice is never swapped silently.
+        """
+        provider, model = selection or (None, None)
+        return self.providers.resolve(provider, model)
+
+    def _reuse_upload(self, filename: str, sizes: Optional[dict[str, str]] = None) -> ImageResult:
         try:
             path = safe_join(self.settings.upload_dir, filename)
-            info = inspect_image_bytes(path.read_bytes(), self.settings.max_upload_bytes)
+            data = path.read_bytes()
+            info = inspect_image_bytes(data, self.settings.max_upload_bytes)
         except (UnsafePathError, OSError, InvalidImageError) as exc:
             return ImageResult(status=ImageStatus.FAILED, error=f"Uploaded image unavailable: {exc}")
         return ImageResult(
+            variants=self._crop_variants(data, sizes or {}),
             status=ImageStatus.UPLOADED_REUSED,
             path=to_project_relative(path),
             mime_type=info.mime_type,
@@ -295,15 +311,34 @@ class ImageGeneratorAgent(SocialAgent):
             size_bytes=info.size_bytes,
         )
 
-    async def run(self, data: ImageInput) -> ImageResult:
+    def _crop_variants(self, data: bytes, sizes: dict[str, str]) -> dict[str, str]:
+        """The uploaded picture cropped to each platform's shape: {platform: path}. A failed crop is skipped."""
+        variants: dict[str, str] = {}
+        done: dict[str, str] = {}
+        for platform, size in sizes.items():
+            try:
+                if size not in done:
+                    width, height = (int(v) for v in size.lower().split("x"))
+                    path, _ = store_generated_image(cover_to_size(data, width, height), self.settings.generated_images_dir)
+                    done[size] = to_project_relative(path)
+                variants[platform] = done[size]
+            except Exception as exc:  # the original is used for this platform
+                log.warning("Could not crop the uploaded image to %s: %s", size, exc)
+        return variants
+
+    async def run(self, data: ImageInput, selection: Optional[tuple[Optional[str], Optional[str]]] = None) -> ImageResult:
         mode = data.image_mode
         if mode == ImageMode.NONE:
             return ImageResult(status=ImageStatus.SKIPPED, error="Image disabled by preferences")
         if data.uploaded_image and mode in (ImageMode.AUTO, ImageMode.REUSE_UPLOADED):
-            return self._reuse_upload(data.uploaded_image)
+            return self._reuse_upload(data.uploaded_image, data.sizes)
         if mode == ImageMode.REUSE_UPLOADED:
             return ImageResult(status=ImageStatus.SKIPPED, error="No uploaded image to reuse")
-        if self.provider is None:
+        try:
+            provider = self.provider_for(selection)
+        except ImageChoiceError as exc:  # the post asked for a model this server cannot use: say so, do not switch
+            return ImageResult(status=ImageStatus.FAILED, error=str(exc))
+        if provider is None:
             status = ImageStatus.FAILED if mode == ImageMode.GENERATE else ImageStatus.SKIPPED
             return ImageResult(status=status, error="No image generation provider configured")
 
@@ -329,29 +364,21 @@ class ImageGeneratorAgent(SocialAgent):
             logo = await fetch_logo(data.logo_urls) if poster and data.logo_urls else None
             # The logo goes to a random corner; add_logo moves it if that corner turns out busy.
             corner = random.choice(CORNERS) if logo is not None else None
-            final_prompt = final_image_prompt(
-                prompt,
-                texts,
-                with_text=poster,
-                brand_color=data.brand_color if poster else None,
-                logo_corner=corner,
-                canvas=canvas_rule(self.settings.image_size),
-            )
-            raw = await retry_async(lambda: self.provider.generate(final_prompt), self.policy, label="image generation")
-            warnings: list[str] = []
-            if texts and self.settings.image_text_check and self.llm_available:
-                raw, warnings = await self._check_spelling(raw, final_prompt, [t for _, t in texts])
-            if logo is not None:
-                try:
-                    raw = add_logo(raw, logo, preferred=corner)
-                except Exception as exc:  # the image is still usable without the logo
-                    log.warning("Could not place the logo on the image: %s", exc)
-            path, info = store_generated_image(raw, self.settings.generated_images_dir)
+            rendered = await self._render_all(data, prompt, texts, logo, corner, poster, provider)
         except Exception as exc:
             log.warning("Image generation failed: %s", exc)
             return ImageResult(status=ImageStatus.FAILED, error=f"Image generation failed: {exc}")
+        primary = rendered[next(iter(rendered))]
+        path, info, final_prompt, warnings = primary
+        variants = {
+            platform: to_project_relative(rendered[size][0])
+            for platform, size in data.sizes.items()
+            if size in rendered
+        }
         return ImageResult(
             status=ImageStatus.GENERATED,
+            provider=provider.name,
+            model=provider.model or None,
             path=to_project_relative(path),
             mime_type=info.mime_type,
             width=info.width,
@@ -361,6 +388,98 @@ class ImageGeneratorAgent(SocialAgent):
             alt_text=prompt.alt_text,
             concept=prompt.concept or None,
             warnings=warnings,
+            variants=variants,
+        )
+
+    async def _render_all(self, data: ImageInput, prompt: ImagePrompt, texts, logo, corner, poster: bool, provider: ImageProvider) -> dict:
+        """One image per distinct size, all from the same plan: {size: (path, info, final_prompt, warnings)}.
+
+        The first size is the main image and must succeed; when another shape fails the main image is reused for it.
+        """
+        sizes = list(dict.fromkeys(data.sizes.values())) or [self.settings.image_size]
+        results = await asyncio.gather(
+            *(self._render(prompt, texts, logo, corner, poster, data, size, provider) for size in sizes), return_exceptions=True
+        )
+        if isinstance(results[0], BaseException):
+            raise results[0]
+        rendered: dict = {}
+        for size, result in zip(sizes, results):
+            if isinstance(result, BaseException):
+                log.warning("Image for %s failed (%s); using the main image for it", size, result)
+                result = (*results[0][:3], [*results[0][3], f"The {size} image could not be made; the main image is used for it."])
+            rendered[size] = result
+        return rendered
+
+    async def _render(self, prompt: ImagePrompt, texts, logo, corner, poster: bool, data: ImageInput, size: str, provider: ImageProvider):
+        final_prompt = final_image_prompt(
+            prompt,
+            texts,
+            with_text=poster,
+            brand_color=data.brand_color if poster else None,
+            logo_corner=corner,
+            canvas=canvas_rule(size),
+        )
+        width, height = (int(v) for v in size.lower().split("x"))
+        asked = native_size(width, height)  # models take multiples of 16; the result is resized to exactly `size`
+        raw = await retry_async(lambda: provider.generate_image(final_prompt, asked), self.policy, label="image generation")
+        warnings: list[str] = []
+        if texts and self.settings.image_text_check and self.llm_available:
+            raw, warnings = await self._check_spelling(raw, final_prompt, [t for _, t in texts], asked, provider)
+        raw = ensure_size(raw, width, height)
+        if logo is not None:
+            try:
+                raw = add_logo(raw, logo, preferred=corner)
+            except Exception as exc:  # the image is still usable without the logo
+                log.warning("Could not place the logo on the image: %s", exc)
+        path, info = store_generated_image(raw, self.settings.generated_images_dir)
+        return path, info, final_prompt, warnings
+
+    async def edit(
+        self, sources: dict[str, str], instruction: str, sizes: dict[str, str],
+        selection: Optional[tuple[Optional[str], Optional[str]]] = None,
+    ) -> ImageResult:
+        """Change the existing pictures as the user instructs: {size: current image path} -> new pictures.
+
+        The image model edits each platform's picture (same shape in, same shape out); nothing is regenerated
+        from scratch, so the rest of the design stays. The provider's own edit endpoint does the work; when the chosen
+        model has none this raises ImageEditUnsupported (it never redraws the picture instead).
+        """
+        provider = self.provider_for(selection)
+        if provider is None:
+            raise ImageEditUnsupported("No image model is set up on this server, so pictures cannot be edited.")
+        if not provider.supports_image_editing():
+            raise ImageEditUnsupported(provider.edit_limitation())
+        prompt = (
+            "Edit this image exactly as instructed and keep everything else (composition, product, layout, wording) "
+            "unchanged. Do not add watermarks, signatures or extra text unless asked. Instruction: " + instruction.strip()
+        )
+
+        async def one(size: str, path: str):
+            width, height = (int(v) for v in size.lower().split("x"))
+            source = resolve_project_path(path, [self.settings.generated_images_dir, self.settings.upload_dir]).read_bytes()
+            asked = native_size(width, height)
+            raw = await retry_async(lambda: provider.edit_image(source, prompt, asked), self.policy, label="image edit")
+            return size, store_generated_image(ensure_size(raw, width, height), self.settings.generated_images_dir)
+
+        try:
+            done = dict(await asyncio.gather(*(one(size, path) for size, path in sources.items())))
+        except (ImageEditUnsupported, UnsafePathError):
+            raise
+        except Exception as exc:
+            log.warning("Image edit failed: %s", exc)
+            return ImageResult(status=ImageStatus.FAILED, error=f"Image edit failed: {exc}")
+        path, info = done[next(iter(done))]
+        return ImageResult(
+            status=ImageStatus.GENERATED,
+            provider=provider.name,
+            model=provider.model or None,
+            path=to_project_relative(path),
+            mime_type=info.mime_type,
+            width=info.width,
+            height=info.height,
+            size_bytes=info.size_bytes,
+            concept=f"Edited: {instruction.strip()[:120]}",
+            variants={platform: to_project_relative(done[size][0]) for platform, size in sizes.items() if size in done},
         )
 
     async def _text_problems(self, raw: bytes, expected: list[str]) -> tuple[list[tuple[str, str]], list[str]]:
@@ -368,7 +487,10 @@ class ImageGeneratorAgent(SocialAgent):
         read = await self._read_text(raw)
         return spelling_errors(read, expected), extra_words(read, expected)
 
-    async def _check_spelling(self, raw: bytes, final_prompt: str, expected: list[str]) -> tuple[bytes, list[str]]:
+    async def _check_spelling(
+        self, raw: bytes, final_prompt: str, expected: list[str], size: Optional[str] = None,
+        provider: Optional[ImageProvider] = None,
+    ) -> tuple[bytes, list[str]]:
         """Read the image's words back; regenerate once if a word is garbled or unrequested text appears
         (for example gibberish on a phone screen or a fake watermark)."""
         if not expected:
@@ -392,7 +514,8 @@ class ImageGeneratorAgent(SocialAgent):
             "ONLY these texts, each exactly letter by letter: " + " | ".join(f'"{t}"' for t in expected) + ". Device "
             "screens, backgrounds and corners contain no letters, numbers, watermarks or signatures at all."
         )
-        retried = await retry_async(lambda: self.provider.generate(retry_prompt), self.policy, label="image generation")
+        provider = provider or self.provider
+        retried = await retry_async(lambda: provider.generate_image(retry_prompt, size), self.policy, label="image generation")
         try:
             retry_errors, retry_extras = await self._text_problems(retried, expected)
         except Exception:

@@ -140,7 +140,7 @@ function formatDetail(detail) {
   return "Something went wrong";
 }
 
-async function api(path, { method = "GET", json, form, raw = false } = {}) {
+async function api(path, { method = "GET", json, form, raw = false, timeout = 0 } = {}) {
   // The login cookie is sent automatically (same origin). X-Requested-With guards it against
   // cross-site requests; X-API-Key is only sent by the admin (owner) login.
   const headers = { "X-Requested-With": "fetch" };
@@ -149,10 +149,16 @@ async function api(path, { method = "GET", json, form, raw = false } = {}) {
   if (form) body = form;
   else if (json !== undefined) { headers["Content-Type"] = "application/json"; body = JSON.stringify(json); }
   let res;
+  const controller = timeout ? new AbortController() : null;
+  const timer = timeout ? setTimeout(() => controller.abort(), timeout) : 0;
   try {
-    res = await fetch(path, { method, headers, body });
-  } catch {
-    throw new ApiError(0, "Cannot reach the server. Is it running?");
+    res = await fetch(path, { method, headers, body, signal: controller?.signal });
+  } catch (err) {
+    throw new ApiError(0, err?.name === "AbortError"
+      ? "This is taking longer than expected. Your post is unchanged; the server may still be finishing, so wait a moment and try again."
+      : "Cannot reach the server. Is it running?");
+  } finally {
+    clearTimeout(timer);
   }
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
@@ -195,6 +201,7 @@ function showLoggedIn(user) {
   if ($("#key-dialog").open) $("#key-dialog").close();
   $("#auth-page").hidden = true;
   document.body.classList.remove("logged-out");
+  loadImageFormats().then(() => { renderFormatPicker(); renderModelPicker(); });  // picture formats + whether the image model can edit
 }
 
 function showLoggedOut(message) {
@@ -644,7 +651,7 @@ function route() {
 }
 
 /* ===================================================================== CREATE */
-const createState = { source: "topic", when: "once", busy: false };
+const createState = { source: "topic", when: "once", busy: false, formats: {}, imageModel: "" };
 
 function setupCreate() {
   const form = $("#create-form");
@@ -663,8 +670,10 @@ function setupCreate() {
       const wa = $('input[name="platforms"][value="whatsapp"]').checked;
       $("#whatsapp-groups").hidden = !wa;
       if (wa) loadGroupChoices();
+      renderFormatPicker();
     });
   }
+  renderFormatPicker();
   for (const radio of $$('input[name="image_choice"]')) {
     radio.addEventListener("change", () => { $("#upload-box").hidden = imageChoice() !== "upload"; });
   }
@@ -673,6 +682,7 @@ function setupCreate() {
   }
   for (const radio of $$('input[name="image_choice"]')) radio.addEventListener("change", updateMediaMix);
   updateMediaMix();
+  setupDraftPreview(form);
   $("#image-input").addEventListener("change", (event) => {
     const file = event.target.files[0];
     const preview = $("#upload-preview");
@@ -685,7 +695,93 @@ function setupCreate() {
   form.addEventListener("submit", submitCreate);
 }
 
-function loadCreate() { /* the form keeps its state between visits */ }
+function loadCreate() { refreshDraft(); }
+
+/* Image format per chosen platform: the recommended one is preselected; others (square, story, status) on request. */
+function renderFormatPicker() {
+  const host = $("#format-picker");
+  if (!host) return;
+  const platforms = PREVIEW_ORDER.filter((p) => $$('input[name="platforms"]:checked').some((b) => b.value === p));
+  host.hidden = !platforms.length;
+  host.replaceChildren(...(platforms.length ? [h("p", { class: "subpanel-title" }, "Image format"),
+    ...platforms.map((p) => {
+      const select = h("select", { "aria-label": `${PLATFORMS[p].label} image format` },
+        ...Object.entries(IMAGE_FORMATS[p]).map(([name, f]) => h("option", { value: name, selected: (createState.formats[p] || "default") === name },
+          `${f.label} · ${f.ratio} · ${dims(f)}${name === "default" ? " (recommended)" : ""}`)));
+      select.addEventListener("change", () => { createState.formats[p] = select.value; refreshDraft(); });
+      return h("label", { class: "format-row" }, platformBadge(p), h("span", {}, PLATFORMS[p].label), select);
+    })] : []));
+  refreshDraft();
+}
+
+/* Image model for the post (default = the server's). Providers without a key on the server are listed but disabled. */
+function renderModelPicker() {
+  const host = $("#image-model-picker");
+  if (!host) return;
+  const select = modelSelect(createState.imageModel, { label: "Image model" });
+  host.hidden = !select;
+  if (!select) return;
+  const note = h("small", { class: "pv-model-note" });
+  const describe = () => {
+    const info = modelInfo(createState.imageModel);
+    note.textContent = [info.editable ? "Can edit pictures." : "Cannot edit pictures (Edit image will say so).",
+      info.ratios.length ? `Native shapes: ${info.ratios.join(", ")}.` : ""].filter(Boolean).join(" ");
+  };
+  select.addEventListener("change", () => { createState.imageModel = select.value; describe(); });
+  describe();
+  host.replaceChildren(h("p", { class: "subpanel-title" }, "Image model"), select, note);
+}
+
+/* The preview beside the form: the chosen channels, each in its own picture shape, before anything is made. */
+const draftState = { active: null, uploadFile: null, uploadUrl: null, aspectTouched: false, timer: 0 };
+const VIDEO_ASPECT_FOR = { linkedin: "16x9", twitter: "16x9", instagram: "9x16", whatsapp: "1x1" };
+
+function setupDraftPreview(form) {
+  const schedule = () => { clearTimeout(draftState.timer); draftState.timer = setTimeout(refreshDraft, 150); };
+  form.addEventListener("input", schedule);
+  form.addEventListener("change", schedule);
+  form.elements.video_aspect?.addEventListener("change", (event) => { if (event.isTrusted) draftState.aspectTouched = true; });
+  refreshDraft();
+}
+
+function draftText() {
+  const form = $("#create-form");
+  const val = (name) => (form.elements[name]?.value || "").trim();
+  const source = createState.source;
+  if (source === "topic") return val("topic");
+  if (source === "website") return [val("website") && `A post about ${val("website")}`, val("website_notes")].filter(Boolean).join("\n\n");
+  return val(source).slice(0, 600);
+}
+
+function refreshDraft() {
+  const host = $("#draft-preview");
+  if (!host) return;
+  const form = $("#create-form");
+  const platforms = PREVIEW_ORDER.filter((p) => $$('input[name="platforms"]:checked').some((b) => b.value === p));
+  const video = videoChoice() === "generate";
+  if (video && !draftState.aspectTouched && platforms.length && form.elements.video_aspect) {
+    const ratio = formatOf(platforms[0], createState.formats).ratio;  // the first channel's natural video shape
+    form.elements.video_aspect.value = { "9:16": "9x16", "1:1": "1x1", "16:9": "16x9" }[ratio] || VIDEO_ASPECT_FOR[platforms[0]];
+  }
+  const file = imageChoice() === "upload" ? $("#image-input").files[0] || null : null;
+  if (file !== draftState.uploadFile) {
+    if (draftState.uploadUrl) URL.revokeObjectURL(draftState.uploadUrl);
+    draftState.uploadFile = file;
+    draftState.uploadUrl = file ? URL.createObjectURL(file) : null;
+  }
+  const preview = draftPreview({
+    platforms,
+    formats: createState.formats,
+    text: draftText(),
+    upload: draftState.uploadUrl,
+    imageKind: { poster: "ad creative", illustration: "illustration", none: "none", upload: "image" }[imageChoice()] || "image",
+    videoAspect: video ? form.elements.video_aspect?.value || "16x9" : null,
+    link: createState.source === "website" ? ($('input[name="website"]').value || "").trim() : "",
+    active: draftState.active,
+    onActive: (p) => { draftState.active = p; },
+  });
+  host.replaceChildren(...(preview ? [preview] : []));
+}
 
 function setupSourceDropdown() {
   const toggle = $("#source-toggle");
@@ -831,6 +927,12 @@ function buildRequest() {
     prefs.video_style = val("video_style") || "social";
     prefs.video_sfx = Boolean(form.elements.video_sfx?.checked);
   }
+  const chosenFormats = Object.fromEntries(platforms.filter((p) => createState.formats[p] && createState.formats[p] !== "default")
+    .map((p) => [p, createState.formats[p]]));
+  if (Object.keys(chosenFormats).length) prefs.image_formats = chosenFormats;
+  const pick = modelPick(createState.imageModel);
+  if (pick.provider && choice !== "none" && choice !== "upload") { prefs.image_provider = pick.provider; prefs.image_model = pick.model; }
+
   prefs.post_style = val("post_style") || "promotional";
   if (val("offer")) prefs.offer = val("offer");
   if (val("audience")) prefs.audience = val("audience");
@@ -1058,14 +1160,14 @@ async function loadVideo(videoEl, videoPath, link = null) {
   }
 }
 
-function videoInfo(record) {
+function videoInfo(record, withPlayer = true) {
   // the player, a download link, the video's summary and the claims to check
   const claims = record.video_claims_needing_check || [];
   const file = String(record.video_path).replace(/\\/g, "/").split("/").pop();
   const player = h("video", { class: "post-video", controls: "", playsinline: "", preload: "metadata" });
   const download = h("a", { class: "btn btn-ghost btn-sm", download: file, hidden: true }, "Download video");
   loadVideo(player, record.video_path, download);
-  return h("div", {}, h("p", { class: "section-title" }, "Video"), player,
+  return h("div", {}, h("p", { class: "section-title" }, "Video"), withPlayer ? player : null,
     record.video_summary ? h("p", { class: "hint" }, record.video_summary) : null,
     h("div", { class: "preview-tools" }, download),
     claims.length ? h("div", { class: "banner banner-warn video-check" }, h("div", {}, h("strong", {}, "Check these claims"),
@@ -1084,8 +1186,9 @@ function readDuration(input) {
 }
 
 /* "Generate video": the only part of the app that uses Claude Code (text and images use OpenAI). */
-function videoSection(record) {
+function videoSection(record, { player = true } = {}) {
   const slot = h("div", { class: "video-section" });
+  slot.__player = player;  // false when the platform preview above already plays the video
   fillVideoSection(slot, record);
   return slot;
 }
@@ -1101,7 +1204,7 @@ function fillVideoSection(slot, record) {
     return;
   }
   if (record.video_path) {
-    const block = videoInfo(record);
+    const block = videoInfo(record, slot.__player !== false);
     const note = record.status === "AWAITING_APPROVAL"
       ? h("p", { class: "hint" }, "The video goes out with the post when you approve it: as a video post on LinkedIn and X, a Reel on Instagram and a video message on WhatsApp.")
       : null;
@@ -1186,22 +1289,6 @@ function renderResult(container, record, { schedule = null, expectSchedule = fal
 }
 
 /* ------------------------------------------------------------ review/approve */
-function approvalPreview(payloads) {
-  const ready = Object.keys(PLATFORMS).filter((p) => payloads[p]?.text);
-  if (!ready.length) return null;
-  const textBox = h("div", { class: "preview-text" });
-  const tabs = h("div", { class: "preview-tabs", role: "tablist" });
-  const show = (p) => {
-    const groups = p === "whatsapp" ? payloads.whatsapp.group_ids?.length || 0 : null;
-    textBox.textContent = payloads[p].text;
-    if (groups !== null) textBox.append(h("p", { class: "muted" }, `\nGoes to ${groups} WhatsApp group${groups === 1 ? "" : "s"}.`));
-    for (const b of tabs.children) b.setAttribute("aria-selected", String(b.dataset.p === p));
-  };
-  for (const p of ready) tabs.append(h("button", { type: "button", role: "tab", "data-p": p, onclick: () => show(p) }, PLATFORMS[p].label));
-  show(ready[0]);
-  return h("div", {}, h("p", { class: "section-title" }, "Exactly what will be posted"), tabs, textBox);
-}
-
 function renderApproval(container, record, { onDone } = {}) {
   const payloads = record.pending_payloads || {};
   const skipped = Object.entries(payloads.rejected || {});
@@ -1245,9 +1332,8 @@ function renderApproval(container, record, { onDone } = {}) {
       h("strong", {}, "Ready for your review"),
       h("span", {}, "Check the image and text below. Nothing has been posted yet."))),
     record.pending_schedule ? h("p", { class: "hint" }, "Approving also starts the repeating schedule.") : null,
-    imageBlock(record),
-    videoSection(record),
-    approvalPreview(payloads),
+    platformPreview(record, { editable: true }),
+    videoSection(record, { player: false }),
     skipped.length ? h("div", {}, h("p", { class: "section-title" }, "Won’t be posted"),
       h("ul", { class: "skip-list" }, ...skipped.map(([p, reason]) => h("li", {}, `${PLATFORMS[p]?.label || p}: ${reason}`)))) : null,
     error,
@@ -1543,16 +1629,10 @@ function feedCard(r) {
       busy(false);
     }
   });
-  let image = null;
-  if (r.image_path) {
-    image = h("img", { class: "post-image", alt: "Post image" });
-    loadImage(image, r.image_path);
-  }
   // Element.append() would print "null" for a missing part, so drop empty ones
   card.append(...[head,
     h("div", {}, h("p", { class: "feed-topic" }, pillarOf(r)), r.content_headline ? h("h3", {}, r.content_headline) : null),
-    image,
-    approvalPreview(r.pending_payloads || {}),
+    platformPreview(r, { editable: true }),
     h("div", { class: "feed-actions" }, skip, keep)].filter(Boolean));
   return card;
 }

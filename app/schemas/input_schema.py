@@ -7,6 +7,8 @@ from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.tools.website_tools import find_url
+from app.utils.aspects import UnknownImageFormatError, normalize_formats
+from app.utils.image_models import REMOVED_PROVIDERS, ImageChoiceError, normalize_selection
 
 
 class Platform(str, Enum):
@@ -76,6 +78,36 @@ class ContentPreferences(BaseModel):
     media_mix: Literal["both", "reply", "alternate", "video_only", "image_only"] = "both"
     # Mode A only: publish a user supplied script without rewriting it.
     use_script_verbatim: bool = False
+    # Picture format per platform, e.g. {"instagram": "story"}; a missing platform uses its default
+    # (see app/utils/aspects.py PLATFORM_IMAGE_CONFIG).
+    image_formats: dict[str, str] = Field(default_factory=dict)
+    # The image model for this post (see GET /api/posts/image-providers); both empty = the server default.
+    image_provider: Optional[str] = None
+    image_model: Optional[str] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_removed_provider(cls, data):
+        """A saved post or schedule that chose a provider that no longer exists keeps loading and uses the server default."""
+        if isinstance(data, dict) and str(data.get("image_provider") or "").lower() in REMOVED_PROVIDERS:
+            data = {**data, "image_provider": None, "image_model": None}
+        return data
+
+    @model_validator(mode="after")
+    def _check_image_model(self):
+        try:
+            self.image_provider, self.image_model = normalize_selection(self.image_provider, self.image_model)
+        except ImageChoiceError as exc:
+            raise ValueError(str(exc)) from exc
+        return self
+
+    @field_validator("image_formats")
+    @classmethod
+    def _check_formats(cls, value: dict[str, str]) -> dict[str, str]:
+        try:
+            return normalize_formats(value)
+        except UnknownImageFormatError as exc:
+            raise ValueError(str(exc)) from exc
 
 
 class PostRequest(BaseModel):

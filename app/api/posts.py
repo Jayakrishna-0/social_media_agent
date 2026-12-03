@@ -7,7 +7,7 @@ from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from app.dependencies import HTTP_422, AppContainer, get_container, rate_limit
 from app.schemas.input_schema import ContentPreferences, Platform, PostRequest, VideoStyle, VideoVoice
@@ -25,6 +25,8 @@ from app.schemas.schedule_schema import Frequency, Recurrence, ScheduleConfigInp
 from app.storage.history_manager import ExecutionNotFoundError, new_execution_id
 from app.utils.duplicate_checker import normalize_topic_key
 from app.tools.website_tools import fetch_website, find_url, locate_website
+from app.utils.aspects import DEFAULT_FORMAT, PLATFORM_IMAGE_CONFIG, UnknownImageFormatError, resolve_format
+from app.utils.image_models import REMOVED_PROVIDERS, ImageChoiceError, normalize_selection
 from app.utils.logger import get_logger
 from app.utils.media_handler import InvalidImageError, save_image_bytes
 
@@ -96,7 +98,10 @@ async def create_post(
     Every scheduled run is a full workflow with fresh research and new content.
     """
     try:
-        prefs = ContentPreferences.model_validate(json.loads(preferences)) if preferences else ContentPreferences()
+        raw_prefs = json.loads(preferences) if preferences else None
+        if isinstance(raw_prefs, dict) and str(raw_prefs.get("image_provider") or "").lower() in REMOVED_PROVIDERS:
+            raise HTTPException(HTTP_422, f"Image provider '{raw_prefs['image_provider']}' is no longer available. Choose OpenAI or Google Gemini.")
+        prefs = ContentPreferences.model_validate(raw_prefs) if raw_prefs is not None else ContentPreferences()
         config = None
         if recurrence != Recurrence.NONE:
             config = ScheduleConfigInput(frequency=Frequency(recurrence.value), start_date=start_date, end_date=end_date)
@@ -217,6 +222,150 @@ async def approve_post(execution_id: str, container: AppContainer = Depends(get_
 async def discard_post(execution_id: str, container: AppContainer = Depends(get_container)):
     """Reject a post that is waiting for approval: nothing is published."""
     return ExecutionResponse.from_record(await container.orchestrator.discard(execution_id))
+
+
+class TextEdit(BaseModel):
+    platform: Platform
+    text: str = Field(min_length=1, max_length=6000)
+
+
+class Suggestion(BaseModel):
+    """What the user wants different (optional): their own ideas and wording come first."""
+
+    suggestion: Optional[str] = Field(default=None, max_length=1500)
+
+
+class ImageModelChoice(BaseModel):
+    """The image model to use for this try (see GET /api/posts/image-providers); empty = the one saved with the post."""
+
+    provider: Optional[str] = Field(default=None, max_length=40)
+    model: Optional[str] = Field(default=None, max_length=80)
+
+    @model_validator(mode="after")
+    def _known(self):
+        try:
+            normalize_selection(self.provider, self.model)
+        except ImageChoiceError as exc:
+            raise ValueError(str(exc)) from exc
+        return self
+
+
+class ImageRegeneration(Suggestion, ImageModelChoice):
+    # {"instagram": "story"}: make the picture in another format (see GET /api/posts/image-formats)
+    formats: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("formats")
+    @classmethod
+    def _valid_formats(cls, value: dict[str, str]) -> dict[str, str]:
+        try:
+            return {resolve_format(platform, name)["platform"]: name for platform, name in value.items()}
+        except UnknownImageFormatError as exc:
+            raise ValueError(str(exc)) from exc
+
+
+class Instruction(BaseModel):
+    instruction: str = Field(min_length=3, max_length=1500)
+
+
+class ImageInstruction(Instruction, ImageModelChoice):
+    pass
+
+
+class ContentEdit(BaseModel):
+    """The user's own edit of one platform's post."""
+
+    platform: Platform
+    caption: str = Field(min_length=1, max_length=6000)
+    hashtags: list[str] = Field(default_factory=list, max_length=30)
+    title: Optional[str] = Field(default=None, max_length=200)
+    call_to_action: Optional[str] = Field(default=None, max_length=200)
+
+
+@router.get("/image-formats")
+async def image_formats(container: AppContainer = Depends(get_container)):
+    """The picture size of every platform and the alternative formats, plus whether the image model can edit pictures."""
+    provider = container.orchestrator.image_generator.provider
+    return {
+        "platforms": PLATFORM_IMAGE_CONFIG,
+        "default_format": DEFAULT_FORMAT,
+        "edit_supported": bool(provider is not None and provider.supports_edit),
+        "generate_supported": provider is not None,
+    }
+
+
+@router.get("/image-providers")
+async def image_providers(container: AppContainer = Depends(get_container)):
+    """The image providers and models, what each can do (edit, aspect ratios) and whether this server has its key.
+
+    Never contains an API key. ``default`` is what a post uses when it chose no model.
+    """
+    return container.orchestrator.image_generator.providers.describe()
+
+
+@router.put("/{execution_id}/text", response_model=ExecutionRecord)
+async def edit_post_text(execution_id: str, body: TextEdit, container: AppContainer = Depends(get_container)):
+    """Replace the text one platform will post (only while the post waits for approval)."""
+    return await container.orchestrator.edit_text(execution_id, body.platform, body.text)
+
+
+@router.post("/{execution_id}/regenerate-content", response_model=ExecutionRecord, dependencies=[Depends(rate_limit)])
+async def regenerate_post_content(
+    execution_id: str, body: Suggestion = Suggestion(), container: AppContainer = Depends(get_container)
+):
+    """Write the post again from the same research, following the user's suggestion. The picture is kept."""
+    return await container.orchestrator.regenerate_content(execution_id, body.suggestion)
+
+
+@router.post("/{execution_id}/regenerate-image", response_model=ExecutionRecord, dependencies=[Depends(rate_limit)])
+async def regenerate_post_image(
+    execution_id: str, body: ImageRegeneration = ImageRegeneration(), container: AppContainer = Depends(get_container)
+):
+    """Design a new picture in every platform's format, following the user's suggestion. The text is kept."""
+    return await container.orchestrator.regenerate_image(execution_id, body.suggestion, body.formats, body.provider, body.model)
+
+
+@router.post("/{execution_id}/edit-image", response_model=ExecutionRecord, dependencies=[Depends(rate_limit)])
+async def edit_post_image(execution_id: str, body: ImageInstruction, container: AppContainer = Depends(get_container)):
+    """Change the current picture as instructed with the provider's own edit endpoint.
+
+    501 (with the reason) when the chosen image model cannot edit; the picture is never redrawn instead.
+    """
+    return await container.orchestrator.edit_image(execution_id, body.instruction, body.provider, body.model)
+
+
+@router.post("/{execution_id}/edit-content", response_model=ExecutionRecord, dependencies=[Depends(rate_limit)])
+async def edit_post_content(execution_id: str, body: Instruction, container: AppContainer = Depends(get_container)):
+    """Have the writer change the current post as instructed; everything else in it stays."""
+    return await container.orchestrator.edit_content(execution_id, body.instruction)
+
+
+@router.put("/{execution_id}/content", response_model=ExecutionRecord)
+async def save_post_content(execution_id: str, body: ContentEdit, container: AppContainer = Depends(get_container)):
+    """Save the user's own edit of one platform's post: caption, hashtags, title and call to action."""
+    return await container.orchestrator.save_content(
+        execution_id, body.platform, body.caption, body.hashtags, body.title, body.call_to_action
+    )
+
+
+@router.post("/{execution_id}/image-versions/{version_id}/restore", response_model=ExecutionRecord)
+async def restore_post_image(execution_id: str, version_id: str, container: AppContainer = Depends(get_container)):
+    """Go back to an earlier picture of this post."""
+    return await container.orchestrator.restore_image(execution_id, version_id)
+
+
+@router.post("/{execution_id}/content-versions/{version_id}/restore", response_model=ExecutionRecord)
+async def restore_post_content(execution_id: str, version_id: str, container: AppContainer = Depends(get_container)):
+    """Go back to an earlier text of this post."""
+    return await container.orchestrator.restore_content(execution_id, version_id)
+
+
+@router.post("/{execution_id}/image", response_model=ExecutionRecord, dependencies=[Depends(rate_limit)])
+async def replace_post_image(
+    execution_id: str, image: UploadFile = File(...), container: AppContainer = Depends(get_container)
+):
+    """Use the user's own picture instead (cropped to each platform's shape)."""
+    filename = await _store_upload(image, container)
+    return await container.orchestrator.replace_image(execution_id, filename)
 
 
 class VideoRequest(BaseModel):

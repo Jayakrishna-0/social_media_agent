@@ -143,6 +143,9 @@ class ImageResult(BaseModel):
     error: Optional[str] = None
     concept: Optional[str] = None  # the idea behind the image
     warnings: list[str] = Field(default_factory=list)  # e.g. a word on the image may be misspelled
+    variants: dict[str, str] = Field(default_factory=dict)  # platform -> image path in that platform's shape
+    provider: Optional[str] = None  # the image provider / model that drew it (None: an upload)
+    model: Optional[str] = None
 
 
 class VideoStatus(str, Enum):
@@ -209,6 +212,38 @@ class TwitterPayload(BaseModel):
     image_path: Optional[str] = None
     video_path: Optional[str] = None
     image_text: Optional[str] = None
+
+
+class ImageVersion(BaseModel):
+    """One picture the user has had for this post (the original, a regeneration, an edit or an upload)."""
+
+    id: str
+    label: str
+    status: ImageStatus
+    path: Optional[str] = None
+    variants: dict[str, str] = Field(default_factory=dict)  # platform -> path in that platform's format
+    formats: dict[str, str] = Field(default_factory=dict)  # platform -> format name it was made for
+    concept: Optional[str] = None
+    alt_text: Optional[str] = None
+    provider: Optional[str] = None  # which image provider / model made this picture
+    model: Optional[str] = None
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class ContentVersion(BaseModel):
+    """One version of the post text (the original, a rewrite, an AI edit or the user's own edit)."""
+
+    id: str
+    label: str
+    headline: Optional[str] = None
+    body: Optional[str] = None
+    caption: Optional[str] = None
+    whatsapp_message: Optional[str] = None
+    instagram_caption: Optional[str] = None
+    twitter_text: Optional[str] = None
+    hashtags: list[str] = Field(default_factory=list)
+    texts: dict[str, str] = Field(default_factory=dict)  # platform -> exactly what that platform posts
+    created_at: datetime = Field(default_factory=utcnow)
 
 
 class FormattedPayloads(BaseModel):
@@ -291,6 +326,13 @@ class ExecutionRecord(BaseModel):
     content_fingerprint: Optional[str] = None
     image_status: Optional[ImageStatus] = None
     image_path: Optional[str] = None
+    image_variants: dict[str, str] = Field(default_factory=dict)  # platform -> image path in that platform's shape
+    image_versions: list[ImageVersion] = Field(default_factory=list)  # every picture, newest last (for Revert)
+    image_version_id: Optional[str] = None  # which one is in use
+    content_versions: list[ContentVersion] = Field(default_factory=list)
+    content_version_id: Optional[str] = None
+    image_provider: Optional[str] = None  # which image provider / model drew the current picture
+    image_model: Optional[str] = None
     image_concept: Optional[str] = None  # so later ads on the topic use a different idea and style
     image_art_style: Optional[str] = None
     uploaded_image: Optional[str] = None

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator, Optional
@@ -34,8 +35,11 @@ from app.schemas.post_schema import (
     ExecutionRecord,
     ExecutionStatus,
     ExecutionType,
+    ContentVersion,
     FormattedPayloads,
+    ImageResult,
     ImageStatus,
+    ImageVersion,
     OrchestratorAnalysis,
     PublishStatus,
     ResearchResult,
@@ -54,6 +58,12 @@ from app.storage.history_manager import HistoryManager, TopicStore
 from app.tools.content_tools import previous_posts_digest
 from app.tools.history_tools import HistoryContext, load_history_context
 from app.utils.duplicate_checker import check_duplicate, fingerprint, normalize_topic_key
+from app.tools.formatter_tools import PLATFORM_RULES, compose, normalize_whitespace, twitter_length
+from app.integrations.base_connector import UnsupportedOperationError
+from app.tools.caption_tools import normalize_hashtags
+from app.tools.image_tools import ImageEditUnsupported
+from app.utils.image_models import ImageChoiceError, normalize_selection
+from app.utils.aspects import UnknownImageFormatError, normalize_formats, normalize_platform, sizes_for
 from app.utils.file_handler import UnsafePathError, safe_join
 from app.utils.logger import execution_id_var, get_logger
 from app.tools.website_tools import WebsiteContent, fetch_website, find_url, locate_website
@@ -123,6 +133,7 @@ class OrchestratorAgent(SocialAgent):
         self.poster = poster
         # Not one of the Agno agents: a separate Claude Code session, used only when a video is asked for.
         self.video_generator = video_generator
+        self._revising: set[str] = set()  # posts being rewritten right now (one change at a time per post)
 
     @property
     def specialized_agents(self) -> list[SocialAgent]:
@@ -457,10 +468,14 @@ class OrchestratorAgent(SocialAgent):
                     brand_color=page.theme_color if page else (brand.theme_color if brand else None),
                     logo_urls=page.logo_urls if page else (brand.logo_urls if brand else []),
                     uploaded_image=req.uploaded_image,
-                )
+                    sizes=sizes_for((p.value for p in req.platforms), req.preferences.image_formats),  # the format of each platform
+                ),
+                selection=(req.preferences.image_provider, req.preferences.image_model),
             )
+            record.image_provider, record.image_model = image.provider, image.model
             record.image_status = image.status
             record.image_path = image.path
+            record.image_variants = image.variants
             record.image_concept = image.concept
             record.warnings.extend(image.warnings)  # e.g. a word on the poster may be misspelled
             if image.status == ImageStatus.FAILED:
@@ -626,8 +641,420 @@ class OrchestratorAgent(SocialAgent):
             usage_tracker_var.reset(tracker_token)
             execution_id_var.reset(token)
 
+    # ------------------------------------------------- change a post that waits for approval
+    @asynccontextmanager
+    async def _revision(self, execution_id: str) -> AsyncIterator[tuple[ExecutionRecord, UsageTracker]]:
+        """Exclusive right to change a post that is waiting for approval (text or image, one change at a time)."""
+        record = await self.history.require(execution_id)
+        if record.status != ExecutionStatus.AWAITING_APPROVAL or record.pending_payloads is None:
+            raise ApprovalError(f"This post is {record.status.value.lower().replace('_', ' ')}, so it can no longer be changed")
+        if execution_id in self._revising:
+            raise ApprovalError("This post is already being changed; wait for that to finish")
+        self._revising.add(execution_id)
+        tracker = UsageTracker()
+        token, usage_token = execution_id_var.set(execution_id), usage_tracker_var.set(tracker)
+        try:
+            yield record, tracker
+        finally:
+            self._revising.discard(execution_id)
+            usage_tracker_var.reset(usage_token)
+            execution_id_var.reset(token)
+
+    async def _apply_revision(self, execution_id: str, step: str, tracker: UsageTracker, change) -> ExecutionRecord:
+        spent = tracker.total.copy()
+
+        def apply(r: ExecutionRecord) -> None:
+            if r.status != ExecutionStatus.AWAITING_APPROVAL or r.pending_payloads is None:
+                raise ApprovalError("This post is no longer waiting for approval, so the change was not saved")
+            change(r)
+            _add_usage(r, step, spent, tracker.by_source)
+
+        return await self.history.update(execution_id, apply)
+
+    async def _reread_website(self, record: ExecutionRecord) -> Optional[WebsiteContent]:
+        """The page the post is about, read again so a rewrite still sticks to its real content."""
+        if not record.website_url:
+            return None
+        try:
+            return await retry_async(lambda: fetch_website(record.website_url), self.policy, label="website fetch")
+        except Exception as exc:
+            log.warning("Could not re-read %s for the rewrite: %s", record.website_url, exc)
+            return None
+
+    @staticmethod
+    def _saved_image(record: ExecutionRecord) -> Optional[ImageResult]:
+        if not record.image_path or record.image_status not in (ImageStatus.GENERATED, ImageStatus.UPLOADED_REUSED):
+            return None
+        payload = record.pending_payloads.linkedin if record.pending_payloads else None
+        return ImageResult(
+            status=record.image_status,
+            path=record.image_path,
+            variants=dict(record.image_variants),
+            alt_text=payload.image_alt_text if payload else None,
+        )
+
+    # ---- versions: every picture and every text the user has had, so a change can be reverted
+    @staticmethod
+    def _new_id() -> str:
+        return uuid.uuid4().hex[:8]
+
+    @staticmethod
+    def _image_version(r: ExecutionRecord, label: str) -> ImageVersion:
+        payload = r.pending_payloads.linkedin if r.pending_payloads else None
+        return ImageVersion(
+            id=OrchestratorAgent._new_id(), label=label, status=r.image_status or ImageStatus.SKIPPED, path=r.image_path,
+            variants=dict(r.image_variants), formats=dict(r.preferences.image_formats), concept=r.image_concept,
+            alt_text=payload.image_alt_text if payload else None, provider=r.image_provider, model=r.image_model,
+        )
+
+    @staticmethod
+    def _content_version(r: ExecutionRecord, label: str) -> ContentVersion:
+        texts = {p.value: getattr(r.pending_payloads, p.value).text for p in r.platforms
+                 if r.pending_payloads is not None and getattr(r.pending_payloads, p.value, None) is not None}
+        return ContentVersion(
+            id=OrchestratorAgent._new_id(), label=label, headline=r.content_headline, body=r.generated_content,
+            caption=r.caption, whatsapp_message=r.whatsapp_message, instagram_caption=r.instagram_caption,
+            twitter_text=r.twitter_text, hashtags=list(r.hashtags), texts=texts,
+        )
+
+    @staticmethod
+    def _keep(versions: list, limit: int = 15) -> list:
+        return versions[-limit:]
+
+    def _baseline(self, r: ExecutionRecord) -> None:
+        """Before the first change, remember the picture and text as the agent made them (Revert goes back to it)."""
+        if not r.image_versions and r.image_path:
+            version = self._image_version(r, "Original")
+            r.image_versions, r.image_version_id = [version], version.id
+        if not r.content_versions:
+            version = self._content_version(r, "Original")
+            r.content_versions, r.content_version_id = [version], version.id
+
+    def _record_image(self, r: ExecutionRecord, label: str) -> None:
+        version = self._image_version(r, label)
+        r.image_versions = self._keep([*r.image_versions, version])
+        r.image_version_id = version.id
+
+    def _record_content(self, r: ExecutionRecord, label: str) -> None:
+        version = self._content_version(r, label)
+        r.content_versions = self._keep([*r.content_versions, version])
+        r.content_version_id = version.id
+
+    # ---- text
+    def _check_limit(self, platform: Platform, payload, text: str) -> None:
+        if platform == Platform.TWITTER:
+            if twitter_length(text) > self.settings.twitter_max_chars:
+                raise ApprovalError(f"X allows {self.settings.twitter_max_chars} characters; this is {twitter_length(text)}")
+            return
+        rules = PLATFORM_RULES[platform]
+        limit = rules.max_caption_chars if payload.image_path or payload.video_path else rules.max_text_chars
+        if len(text) > limit:
+            raise ApprovalError(f"{platform.value.title()} allows {limit} characters here; this is {len(text)}")
+
+    async def edit_text(self, execution_id: str, platform: Platform, text: str) -> ExecutionRecord:
+        """Replace the text one platform will post with the user's own words (checked against that platform's limit)."""
+        text = normalize_whitespace(text or "")
+        if not text:
+            raise ApprovalError("The text cannot be empty")
+        async with self._revision(execution_id) as (record, tracker):
+            payload = getattr(record.pending_payloads, platform.value, None)
+            if payload is None:
+                raise ApprovalError(f"This post is not going to {platform.value}")
+            self._check_limit(platform, payload, text)
+
+            def change(r: ExecutionRecord) -> None:
+                self._baseline(r)
+                getattr(r.pending_payloads, platform.value).text = text
+                self._record_content(r, f"Edited by you ({platform.value})")
+
+            return await self._apply_revision(execution_id, "formatting", tracker, change)
+
+    async def save_content(
+        self, execution_id: str, platform: Platform, caption: str, hashtags: list[str],
+        title: Optional[str] = None, call_to_action: Optional[str] = None,
+    ) -> ExecutionRecord:
+        """The user's own edit of one platform's post: title, caption, hashtags and call to action."""
+        body = normalize_whitespace(caption or "")
+        if not body:
+            raise ApprovalError("The caption cannot be empty")
+        cta = (call_to_action or "").strip()
+        if cta and cta.lower() not in body.lower():
+            body = f"{body}\n\n{cta}"  # the call to action is part of what is posted
+        tags = normalize_hashtags(hashtags, 10)
+        text = compose(body, tags)
+        async with self._revision(execution_id) as (record, tracker):
+            payload = getattr(record.pending_payloads, platform.value, None)
+            if payload is None:
+                raise ApprovalError(f"This post is not going to {platform.value}")
+            self._check_limit(platform, payload, text)
+
+            def change(r: ExecutionRecord) -> None:
+                self._baseline(r)
+                getattr(r.pending_payloads, platform.value).text = text
+                if title is not None and title.strip():
+                    r.content_headline = title.strip()[:200]
+                if cta:
+                    r.preferences = r.preferences.model_copy(update={"call_to_action": cta[:200]})
+                self._record_content(r, f"Edited by you ({platform.value})")
+
+            return await self._apply_revision(execution_id, "formatting", tracker, change)
+
+    async def regenerate_content(
+        self, execution_id: str, suggestion: Optional[str] = None, edit: bool = False
+    ) -> ExecutionRecord:
+        """Write the post again from the same research, following the user's suggestion; the picture stays.
+
+        edit=False: a fresh, clearly different version. edit=True ("Edit content" with AI): keep the current post and
+        change only what the instruction asks.
+        """
+        suggestion = (suggestion or "").strip()[:1500]
+        if edit and not suggestion:
+            raise ApprovalError("Tell the AI what to change")
+        async with self._revision(execution_id) as (record, tracker):
+            req = record.request_snapshot or {}
+            topic = record.original_topic or ""
+            angle = record.content_angle or topic
+            page, brand = await self._reread_website(record), await self._brand()
+            prefs = record.preferences.model_copy(update={"use_script_verbatim": False})
+            current = (record.generated_content or "")[:2500]
+            if edit:
+                feedback = (
+                    f"Here is the current post:\n---\n{current}\n---\nApply ONLY this change and keep everything else "
+                    f"(facts, structure, tone, language) as it is. Never invent facts, prices or offers: {suggestion}"
+                )
+            else:
+                feedback = (
+                    f"The user did not like this draft, so write a clearly different one:\n---\n{current}\n---\n"
+                    + (f"The user's ideas and instructions (follow them first, but never invent facts, prices or offers): {suggestion}"
+                       if suggestion else "Use a different hook, structure and wording.")
+                )
+            draft = await self.content_writer.run(
+                WriterInput(
+                    original_topic=topic,
+                    angle=angle,
+                    input_type=record.input_type,
+                    user_text=req.get("script") or req.get("text"),
+                    website=page.digest(2500) if page else None,
+                    website_url=page.url if page else record.website_url,
+                    research=ResearchResult(findings=list(record.research_sources)),
+                    preferences=prefs,
+                    platforms=list(record.platforms),
+                    feedback=feedback,
+                    brand=brand_brief(brand) if brand else None,
+                )
+            )
+            link = page.url if page else (record.website_url or self._agent_brand_link(record, brand))
+            captions = await self.caption_generator.run(
+                CaptionInput(
+                    original_topic=topic,
+                    angle=angle,
+                    content=draft.body,
+                    platforms=list(record.platforms),
+                    preferences=prefs,
+                    link=link,
+                    brand_voice=brand.voice if brand and brand.voice else None,
+                )
+            )
+            video = VideoResult(status=VideoStatus.GENERATED, path=record.video_path) if record.video_path else None
+            payloads = await self.post_formatter.run(
+                FormatInput(
+                    captions=captions,
+                    image=self._saved_image(record),
+                    video=video,
+                    platforms=list(record.platforms),
+                    whatsapp_group_ids=list(record.whatsapp_group_ids),
+                    preferences=prefs,
+                )
+            )
+
+            def change(r: ExecutionRecord) -> None:
+                self._baseline(r)
+                r.generated_content = draft.body
+                r.content_headline = draft.headline
+                r.content_fingerprint = fingerprint(draft.body)
+                r.caption, r.whatsapp_message = captions.linkedin_caption, captions.whatsapp_message
+                r.instagram_caption = captions.instagram_caption or None
+                r.twitter_text = captions.twitter_text or None
+                r.hashtags = captions.hashtags
+                r.pending_payloads = payloads
+                self._record_content(r, "Edited with AI" if edit else "Regenerated")
+
+            return await self._apply_revision(execution_id, "content", tracker, change)
+
+    async def edit_content(self, execution_id: str, instruction: str) -> ExecutionRecord:
+        """Ask the writer to change the current post as instructed (everything else stays)."""
+        return await self.regenerate_content(execution_id, instruction, edit=True)
+
+    async def restore_content(self, execution_id: str, version_id: str) -> ExecutionRecord:
+        """Go back to an earlier text (all platforms). The picture is not touched."""
+        async with self._revision(execution_id) as (record, tracker):
+            version = next((v for v in record.content_versions if v.id == version_id), None)
+            if version is None:
+                raise ApprovalError("That earlier version is no longer available")
+
+            def change(r: ExecutionRecord) -> None:
+                r.generated_content, r.content_headline = version.body, version.headline
+                r.caption, r.whatsapp_message = version.caption, version.whatsapp_message
+                r.instagram_caption, r.twitter_text, r.hashtags = version.instagram_caption, version.twitter_text, list(version.hashtags)
+                for platform, text in version.texts.items():
+                    payload = getattr(r.pending_payloads, platform, None)
+                    if payload is not None:
+                        payload.text = text
+                r.content_version_id = version.id
+
+            return await self._apply_revision(execution_id, "formatting", tracker, change)
+
+    @staticmethod
+    def _agent_brand_link(record: ExecutionRecord, brand: Optional[BrandProfile]) -> Optional[str]:
+        if brand and brand.website_url and record.execution_type == ExecutionType.AGENT:
+            return brand.website_url
+        return None
+
+    # ---- image
+    @staticmethod
+    def _image_choice(record: ExecutionRecord, provider: Optional[str], model: Optional[str]) -> tuple[Optional[str], Optional[str]]:
+        """The image model to use: the one the user just picked, else the one saved with the post (None = server default)."""
+        try:
+            if provider or model:
+                return normalize_selection(provider, model)
+            return record.preferences.image_provider, record.preferences.image_model
+        except ImageChoiceError as exc:
+            raise ApprovalError(str(exc)) from exc
+
+    async def regenerate_image(
+        self, execution_id: str, suggestion: Optional[str] = None, formats: Optional[dict[str, str]] = None,
+        provider: Optional[str] = None, model: Optional[str] = None,
+    ) -> ExecutionRecord:
+        """Design a new picture (a new idea) in every platform's format, following the user's suggestion.
+
+        ``formats`` changes the picture format of some platforms first (e.g. {"instagram": "story"}).
+        The text stays as it is; the earlier picture stays in the post's picture versions.
+        """
+        suggestion = (suggestion or "").strip()[:1000]
+        async with self._revision(execution_id) as (record, tracker):
+            req = record.request_snapshot or {}
+            prefs = record.preferences
+            try:
+                chosen = normalize_formats({**prefs.image_formats, **{normalize_platform(k): v for k, v in (formats or {}).items()}})
+            except UnknownImageFormatError as exc:
+                raise ApprovalError(str(exc)) from exc
+            # a platform set back to "default" is dropped from the saved formats
+            for key, value in (formats or {}).items():
+                if value == "default":
+                    chosen.pop(normalize_platform(key), None)
+            choice = self._image_choice(record, provider, model)
+            page, brand = await self._reread_website(record), await self._brand()
+            wanted = "\n".join(part for part in (req.get("topic"), req.get("text"), req.get("script")) if part)
+            if suggestion:
+                wanted = f"{wanted}\nThe user asked for a different picture. Their instructions come first: {suggestion}".strip()
+            elif record.image_concept:
+                wanted = f"{wanted}\nMake a clearly different picture from this earlier idea: {record.image_concept}".strip()
+            image = await self.image_generator.run(
+                ImageInput(
+                    original_topic=record.original_topic or "",
+                    angle=record.content_angle or record.original_topic or "",
+                    content=record.generated_content or "",
+                    image_mode=ImageMode.GENERATE,  # a new picture, even if the user uploaded one before
+                    image_style=prefs.image_style,
+                    user_request=wanted or None,
+                    headline=record.content_headline,
+                    promotional=prefs.post_style == "promotional",
+                    offer=prefs.offer,
+                    brand_name=page.name if page else (brand.name if brand else None),
+                    brand_color=page.theme_color if page else (brand.theme_color if brand else None),
+                    logo_urls=page.logo_urls if page else (brand.logo_urls if brand else []),
+                    sizes=sizes_for((p.value for p in record.platforms), chosen),
+                ),
+                selection=choice,
+            )
+            if image.status != ImageStatus.GENERATED:
+                raise ApprovalError(image.error or "The picture could not be made. Your current picture is unchanged.")
+            return await self._swap_image(execution_id, tracker, image, "Regenerated", chosen, choice=choice)
+
+    async def edit_image(
+        self, execution_id: str, instruction: str, provider: Optional[str] = None, model: Optional[str] = None
+    ) -> ExecutionRecord:
+        """Change the current picture as the user instructs (the image model edits it; nothing is redrawn from scratch)."""
+        instruction = (instruction or "").strip()[:1000]
+        if len(instruction) < 3:
+            raise ApprovalError("Tell the AI what to change in the image")
+        async with self._revision(execution_id) as (record, tracker):
+            if not record.image_path:
+                raise ApprovalError("This post has no image to edit")
+            sizes = sizes_for((p.value for p in record.platforms), record.preferences.image_formats)
+            sources = {size: record.image_variants.get(platform) or record.image_path for platform, size in sizes.items()}
+            choice = self._image_choice(record, provider, model)
+            try:
+                image = await self.image_generator.edit(sources, instruction, sizes, selection=choice)
+            except ImageEditUnsupported as exc:
+                raise UnsupportedOperationError(str(exc)) from exc
+            except ImageChoiceError as exc:
+                raise ApprovalError(str(exc)) from exc
+            except UnsafePathError as exc:
+                raise ApprovalError("The current image file is not available") from exc
+            if image.status != ImageStatus.GENERATED:
+                raise ApprovalError(image.error or "The edit failed. Your current picture is unchanged.")
+            return await self._swap_image(execution_id, tracker, image, f"Edited: {instruction[:50]}", choice=choice)
+
+    async def replace_image(self, execution_id: str, uploaded_filename: str) -> ExecutionRecord:
+        """Use a picture the user uploaded instead (cropped to each platform's format)."""
+        async with self._revision(execution_id) as (record, tracker):
+            sizes = sizes_for((p.value for p in record.platforms), record.preferences.image_formats)
+            image = self.image_generator._reuse_upload(uploaded_filename, sizes)
+            if image.status != ImageStatus.UPLOADED_REUSED:
+                raise ApprovalError(image.error or "That picture could not be used")
+            return await self._swap_image(execution_id, tracker, image, "Uploaded")
+
+    async def restore_image(self, execution_id: str, version_id: str) -> ExecutionRecord:
+        """Go back to an earlier picture (and the formats it was made for). The text is not touched."""
+        async with self._revision(execution_id) as (record, tracker):
+            version = next((v for v in record.image_versions if v.id == version_id), None)
+            if version is None:
+                raise ApprovalError("That earlier picture is no longer available")
+            image = ImageResult(status=version.status, path=version.path, variants=dict(version.variants),
+                                alt_text=version.alt_text, concept=version.concept, provider=version.provider, model=version.model)
+            return await self._swap_image(execution_id, tracker, image, version.label, version.formats, restoring=version.id)
+
+    async def _swap_image(
+        self, execution_id: str, tracker: UsageTracker, image: ImageResult, label: str,
+        formats: Optional[dict[str, str]] = None, restoring: Optional[str] = None,
+        choice: Optional[tuple[Optional[str], Optional[str]]] = None,
+    ) -> ExecutionRecord:
+        def change(r: ExecutionRecord) -> None:
+            self._baseline(r)
+            update: dict = {}
+            if formats is not None:
+                update["image_formats"] = dict(formats)
+            if choice is not None:  # saved only now, after it worked: a failed try never changes the post's image model
+                update["image_provider"], update["image_model"] = choice
+            if update:
+                r.preferences = r.preferences.model_copy(update=update)
+            r.image_provider, r.image_model = image.provider, image.model
+            r.image_status, r.image_path, r.image_variants = image.status, image.path, image.variants
+            r.image_concept = image.concept
+            for platform in r.platforms:
+                payload = getattr(r.pending_payloads, platform.value, None)
+                if payload is None:
+                    continue
+                path, warning = self.post_formatter.prepare_image(image, platform)
+                payload.image_path = path
+                if platform == Platform.LINKEDIN:
+                    payload.image_alt_text = image.alt_text
+                if warning:
+                    r.warnings.append(warning)
+            r.warnings.extend(image.warnings)  # e.g. a word on the new picture may be misspelled
+            if restoring:
+                r.image_version_id = restoring
+            else:
+                self._record_image(r, label)
+
+        return await self._apply_revision(execution_id, "image", tracker, change)
+
     async def publish_approved(self, execution_id: str) -> ExecutionRecord:
         """Publish a post the user approved, exactly as it was shown to them."""
+
+        if execution_id in self._revising:
+            raise ApprovalError("This post is being changed right now; approve it when that finishes")
 
         def claim(record: ExecutionRecord) -> None:  # atomic: a double click cannot publish twice
             if record.status != ExecutionStatus.AWAITING_APPROVAL or record.pending_payloads is None:

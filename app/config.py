@@ -115,8 +115,13 @@ class Settings(BaseSettings):
     renderer_script: Path = PROJECT_ROOT / "renderer" / "render_film.mjs"
 
     # --- Image generation --------------------------------------------------
-    image_provider: Literal["openai", "none"] = "openai"
-    image_model: str = "gpt-image-2"
+    # The default image model for new posts (each post can pick another one in the UI).
+    # IMAGE_PROVIDER: openai | gemini | none. IMAGE_MODEL empty = the provider's default
+    # (openai: gpt-image-2). The catalogue of models is app/utils/image_models.py.
+    image_provider: Literal["openai", "gemini", "none"] = "openai"
+    image_model: Optional[str] = None
+    gemini_image_base_url: str = "https://generativelanguage.googleapis.com"
+    image_timeout_seconds: float = 180.0  # one image request
     image_size: str = "1024x1024"
     # gpt-image models: low | medium | high | auto. Cost rises steeply with quality; "medium" is the
     # balance for ads (text and the real logo are composited/kept short). Use "high" only when needed.
@@ -205,6 +210,12 @@ class Settings(BaseSettings):
             if field is not None and type(None) in get_args(field.annotation):
                 return None
         return v
+
+    @field_validator("image_provider", mode="before")
+    @classmethod
+    def _removed_image_provider(cls, v):
+        """IMAGE_PROVIDER=bfl or stability (removed) falls back to the default instead of stopping the server."""
+        return "openai" if isinstance(v, str) and v.strip().lower() in ("bfl", "stability") else v
 
     @field_validator("video_screenshot_urls", mode="before")
     @classmethod

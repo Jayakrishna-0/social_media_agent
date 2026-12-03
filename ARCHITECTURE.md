@@ -61,6 +61,8 @@ social_media_agent/
 │   │
 │   ├── api/                 HTTP endpoints (thin: validate → call a service → shape the response)
 │   │   ├── posts.py         POST /api/posts/create (once or recurring), list, status, approve, discard
+│   │   │                    review changes: GET /image-formats, PUT /{id}/content, POST /{id}/edit-content, /regenerate-content,
+│   │   │                    /edit-image, /regenerate-image, /image, and /image-versions|content-versions/{v}/restore
 │   │   ├── schedules.py     CRUD, pause/resume, executions, upcoming runs
 │   │   ├── topics.py        Topic registry
 │   │   ├── whatsapp.py      WhatsApp group discovery and selection
@@ -276,3 +278,19 @@ There are no fixed reference layouts. `PLANNER_RULES` are a structured creative 
 | Change recurrence options | `schedule_schema.py` (`Frequency`) and `schedule_manager.py` |
 | Swap JSON for a database | Implement `BaseStorage` and build it in `dependencies.py` |
 | Change a setting | `config.py` (then set it in `.env`) |
+
+## Image providers (model-agnostic image generation)
+
+- `app/utils/image_models.py`: the catalogue (providers, models, who can edit) and `normalize_selection`. Add a model here.
+- `app/tools/image_tools.py`: the `ImageProvider` interface (`generate_image`, `edit_image`, `supports_image_editing`,
+  `supported_aspect_ratios`, `edit_limitation`) and the OpenAI provider.
+- `app/tools/image_providers.py`: the Gemini provider, and `ImageProviderRegistry`
+  (builds the provider a post chose; `describe()` feeds `GET /api/posts/image-providers`, never with keys).
+- The agent (`ImageGeneratorAgent`) is unchanged in shape: it asks the registry for the post's provider. A post stores its
+  choice in `preferences.image_provider/image_model` (empty = server default `IMAGE_PROVIDER`/`IMAGE_MODEL`, openai `gpt-image-2`).
+  The choice is saved only after a try succeeds; a failed try or a provider without a key is an error, never a silent switch.
+- Edit image calls the provider's own edit endpoint. A model that has none would answer 501 with the reason; the UI
+  offers a separately labelled "Redraw as a new picture instead". (OpenAI and Gemini models can all edit.)
+- Only OpenAI and Gemini are offered. FLUX (`bfl`) and Stability were removed; a saved post that names them loads normally,
+  uses the server default from then on, and keeps its old pictures and their history labels. New requests naming them get 422.
+- Image versions record which provider/model drew each picture.

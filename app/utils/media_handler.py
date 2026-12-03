@@ -129,6 +129,43 @@ def fit_to_size(image_bytes: bytes, width: int, height: int) -> bytes:
     return out.getvalue()
 
 
+def _cover(img: Image.Image, width: int, height: int) -> Image.Image:
+    """Centre-crop to the shape width:height (never stretched), then scale to exactly width x height."""
+    target = width / height
+    if img.width / img.height > target:  # too wide: trim the sides
+        crop_w, crop_h = round(img.height * target), img.height
+    else:  # too tall: trim top and bottom
+        crop_w, crop_h = img.width, round(img.width / target)
+    left, top = (img.width - crop_w) // 2, (img.height - crop_h) // 2
+    return img.crop((left, top, left + crop_w, top + crop_h)).resize((width, height), Image.LANCZOS)
+
+
+def cover_to_size(image_bytes: bytes, width: int, height: int) -> bytes:
+    """A picture the user uploaded, cropped to exactly width x height (the preview shows this crop). JPEG bytes."""
+    with Image.open(io.BytesIO(image_bytes)) as src:
+        img = _cover(src.convert("RGB"), width, height)
+    out = io.BytesIO()
+    img.save(out, format="JPEG", quality=92, optimize=True)
+    return out.getvalue()
+
+
+def ensure_size(image_bytes: bytes, width: int, height: int) -> bytes:
+    """A generated picture at exactly width x height, without stretching.
+
+    Nearly the right shape (the model's size was snapped to a multiple of 16): scaled, with a sliver trimmed.
+    A different shape: the whole picture is kept and the rest is filled (fit_to_size). PNG bytes.
+    """
+    with Image.open(io.BytesIO(image_bytes)) as src:
+        if src.size == (width, height):
+            return image_bytes
+        img = src.convert("RGB")
+    if abs((img.width / img.height) / (width / height) - 1) <= 0.03:
+        out = io.BytesIO()
+        _cover(img, width, height).save(out, format="PNG", optimize=True)
+        return out.getvalue()
+    return fit_to_size(image_bytes, width, height)
+
+
 def convert_for_platform(path: Path, max_bytes: int, allowed_mimes: set[str], max_side: int = 4096) -> Path:
     """Return a path to a copy of the image re-encoded as JPEG when the original is not acceptable."""
     data = path.read_bytes()

@@ -15,7 +15,8 @@ router = APIRouter(prefix="/api/media", tags=["media"])
 
 _IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif"}
 _VIDEO_TYPES = {".mp4": "video/mp4"}
-_MEDIA_FIELDS = {"image_path", "video_path", "uploaded_image"}
+_MEDIA_FIELDS = {"image_path", "video_path", "uploaded_image", "path"}
+_MEDIA_MAPS = {"image_variants", "variants"}
 
 
 def _referenced(node: Any, names: set[str]) -> None:
@@ -24,6 +25,8 @@ def _referenced(node: Any, names: set[str]) -> None:
         for key, value in node.items():
             if key in _MEDIA_FIELDS and isinstance(value, str) and value:
                 names.add(value.replace("\\", "/").rsplit("/", 1)[-1])
+            elif key in _MEDIA_MAPS and isinstance(value, dict):  # {platform: path}: the picture of each platform
+                names.update(v.replace("\\", "/").rsplit("/", 1)[-1] for v in value.values() if isinstance(v, str) and v)
             elif isinstance(value, (dict, list)):
                 _referenced(value, names)
     elif isinstance(node, list):

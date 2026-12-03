@@ -271,4 +271,4 @@ Each entry lists what prompted the change, what was changed, and why.
 - Add holograms and futuristic interfaces to the list of clichés to avoid.
 - Make the written post text match the short style of the X account.
 - Post to WhatsApp groups.
-- Add a Gemini, Ideogram or FLUX image provider. Each needs its own API key; the provider layer in `app/tools/image_tools.py` is built to swap.
+- Add another image provider (for example Ideogram). Each needs its own API key; the provider layer in `app/tools/image_tools.py` is built to swap.
