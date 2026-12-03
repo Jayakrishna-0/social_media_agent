@@ -17,6 +17,7 @@ _IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"
 _VIDEO_TYPES = {".mp4": "video/mp4"}
 _MEDIA_FIELDS = {"image_path", "video_path", "uploaded_image", "path"}
 _MEDIA_MAPS = {"image_variants", "variants"}
+_MEDIA_LISTS = {"image_slides", "slides"}  # a carousel: [path, path, ...]
 
 
 def _referenced(node: Any, names: set[str]) -> None:
@@ -27,6 +28,8 @@ def _referenced(node: Any, names: set[str]) -> None:
                 names.add(value.replace("\\", "/").rsplit("/", 1)[-1])
             elif key in _MEDIA_MAPS and isinstance(value, dict):  # {platform: path}: the picture of each platform
                 names.update(v.replace("\\", "/").rsplit("/", 1)[-1] for v in value.values() if isinstance(v, str) and v)
+            elif key in _MEDIA_LISTS and isinstance(value, list):
+                names.update(v.replace("\\", "/").rsplit("/", 1)[-1] for v in value if isinstance(v, str) and v)
             elif isinstance(value, (dict, list)):
                 _referenced(value, names)
     elif isinstance(node, list):

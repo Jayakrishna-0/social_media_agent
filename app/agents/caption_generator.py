@@ -35,6 +35,7 @@ class CaptionGeneratorAgent(SocialAgent):
         "twitter_text: one punchy tweet under 240 characters, no links or thread markers (no hashtags inside). "
         "Only needed when twitter is a platform; otherwise leave it empty.",
         "hashtags: specific and relevant to the topic and angle, no generic filler like #Motivation.",
+        "description: one plain sentence (under 25 words) that describes the post and its picture; no hashtags, no emojis.",
         "Respect the requested emoji level; never use more than a couple of emojis unless asked.",
     ]
 

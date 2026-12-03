@@ -651,7 +651,7 @@ function route() {
 }
 
 /* ===================================================================== CREATE */
-const createState = { source: "topic", when: "once", busy: false, formats: {}, imageModel: "" };
+const createState = { source: "topic", when: "once", busy: false, formats: {}, imageModel: "", idea: null };
 
 function setupCreate() {
   const form = $("#create-form");
@@ -675,7 +675,7 @@ function setupCreate() {
   }
   renderFormatPicker();
   for (const radio of $$('input[name="image_choice"]')) {
-    radio.addEventListener("change", () => { $("#upload-box").hidden = imageChoice() !== "upload"; });
+    radio.addEventListener("change", syncImageChoice);
   }
   for (const radio of $$('input[name="video_choice"]')) {
     radio.addEventListener("change", () => { $("#video-box").hidden = videoChoice() !== "generate"; updateMediaMix(); });
@@ -693,6 +693,26 @@ function setupCreate() {
   });
   $('input[name="start_date"]').addEventListener("input", updateSubmitLabel);
   form.addEventListener("submit", submitCreate);
+  $("#ideas-suggest").addEventListener("click", () => fetchIdeas("first"));
+  // a website or text is understood as soon as it is entered; a topic gets the button
+  $('input[name="website"]').addEventListener("change", () => sourceChanged($('input[name="website"]').value.trim() !== ""));
+  $('textarea[name="text"]').addEventListener("change", () => sourceChanged($('textarea[name="text"]').value.trim().length >= 40));
+  $('input[name="topic"]').addEventListener("change", () => sourceChanged(false));
+  syncIdeasBlock();
+  syncImageChoice();
+  $("#reset-button").addEventListener("click", resetCreateForm);
+}
+
+function resetCreateForm() {
+  const form = $("#create-form");
+  form.reset();
+  resetIdeas();
+  createState.formats = {};
+  $("#upload-preview").hidden = true;
+  $("#upload-label").textContent = "Click to choose an image";
+  for (const el of $$("#create-form input, #create-form select, #create-form textarea")) el.dispatchEvent(new Event("change", { bubbles: true }));
+  syncIdeasBlock(); syncImageChoice(); updateSubmitLabel(); refreshDraft();
+  $("#form-error").hidden = true;
 }
 
 function loadCreate() { refreshDraft(); }
@@ -712,6 +732,134 @@ function renderFormatPicker() {
       return h("label", { class: "format-row" }, platformBadge(p), h("span", {}, PLATFORMS[p].label), select);
     })] : []));
   refreshDraft();
+}
+
+/* ---------------------------------------------------------------- Step 3: AI suggests ideas */
+const ideaState = { ideas: [], selected: null, busy: "", error: "", own: "" };
+const IDEA_HINTS = {
+  website: "We read this website first to understand the product, then suggest 3 ideas for it here.",
+  text: "We read your text first, then suggest 3 ideas based on it here.",
+  topic: "Not sure how to angle this topic? Let AI suggest 3 ideas, or just create the post.",
+};
+
+// The ideas are not a source of their own: they appear under the topic, website or text the user gave.
+function resetIdeas() {
+  ideaState.ideas = []; ideaState.selected = null; ideaState.error = ""; ideaState.noted = ""; createState.idea = null;
+}
+
+// The picked idea is added to the writer's note, where the user can describe it further. Picking another replaces it.
+function addIdeaToNote(idea) {
+  const field = createState.source === "website" ? $('textarea[name="website_notes"]') : null;
+  if (!field) return;
+  const line = `${idea.title}: ${idea.description}`;
+  const old = ideaState.noted;
+  field.value = old && field.value.includes(old) ? field.value.replace(old, line) : [field.value.trim(), line].filter(Boolean).join("\n\n");
+  ideaState.noted = line;
+  refreshDraft();
+}
+
+function syncIdeasBlock() {
+  const hint = IDEA_HINTS[createState.source];
+  $("#ideas-block").hidden = !hint;
+  if (hint) $("#ideas-hint").textContent = hint;
+  updateSubmitLabel();
+  renderIdeas();
+}
+
+// A new website or text is understood automatically; the old ideas no longer fit it.
+function sourceChanged(auto) {
+  resetIdeas();
+  syncIdeasBlock();
+  refreshDraft();
+  if (auto) fetchIdeas("first");
+}
+
+async function ideaRequest(extra = {}) {
+  const form = $("#create-form");
+  const val = (name) => (form.elements[name]?.value || "").trim();
+  const platforms = $$('input[name="platforms"]:checked').map((b) => b.value);
+  if (!platforms.length) throw new Error("Choose at least one channel in step 2: the ideas are written for them.");
+  const body = { platforms, count: 3, avoid: ideaState.ideas.map((i) => i.title), ...extra };
+  const source = createState.source;
+  if (source === "website") {
+    if (!val("website")) throw new Error("Enter the website link or name first: the ideas are based on it.");
+    body.website = val("website");
+    if (val("website_notes")) body.notes = val("website_notes");
+  } else if (source === "text") {
+    if (!val("text")) throw new Error("Paste your text first: the ideas are based on it.");
+    body.text = val("text");
+  } else if (val("topic")) {
+    body.product = val("topic");
+  }
+  if (val("audience")) body.audience = val("audience");
+  if (val("offer")) body.notes = [body.notes, `Offer: ${val("offer")}`].filter(Boolean).join(". ");
+  if (val("tone")) body.tone = val("tone");
+  if (val("language")) body.language = val("language");
+  const result = await api("/api/posts/ideas", { method: "POST", json: body, timeout: 120000 });
+  return result.ideas;
+}
+
+async function fetchIdeas(kind, extra = {}) {
+  if (ideaState.busy) return;
+  ideaState.busy = kind; ideaState.error = "";
+  renderIdeas();
+  try {
+    const fresh = await ideaRequest(extra);
+    ideaState.ideas = [...fresh, ...ideaState.ideas];  // the newest set first; earlier ideas stay selectable
+    if (kind === "own") { ideaState.selected = fresh[0]; ideaState.own = ""; }
+  } catch (err) {
+    ideaState.error = err.message || "The ideas could not be made. Try again.";
+  } finally {
+    ideaState.busy = "";
+    renderIdeas();
+  }
+}
+
+function renderIdeas() {
+  const host = $("#ideas-area");
+  if (!host) return;
+  const busy = ideaState.busy;
+  const first = !ideaState.ideas.length;
+  host.hidden = first && !busy && !ideaState.error;
+  const suggest = $("#ideas-suggest");
+  suggest.hidden = !first;
+  suggest.disabled = Boolean(busy);
+  suggest.replaceChildren(...(busy === "first" ? [h("span", { class: "spinner", "aria-hidden": "true" }), "Reading and thinking…"] : ["Suggest 3 ideas"]));
+  if (createState.idea) {  // confirmed: show it, with a way back
+    host.replaceChildren(h("div", { class: "idea-confirmed", role: "status" },
+      h("div", {}, h("small", {}, "Using this idea"), h("strong", {}, createState.idea.title),
+        h("span", {}, createState.idea.description)),
+      h("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: () => { createState.idea = null; updateSubmitLabel(); renderIdeas(); refreshDraft(); } }, "Change idea")),
+      h("p", { class: "hint" }, "Next: press “Write the content”. You review the text first; the image is made after you approve it."));
+    host.hidden = false;
+    return;
+  }
+  const card = (idea) => {
+    const on = ideaState.selected === idea;
+    return h("button", {
+      type: "button", role: "radio", class: `idea-card${on ? " on" : ""}`, "aria-checked": String(on), disabled: Boolean(busy),
+      onclick: () => { ideaState.selected = idea; ideaState.error = ""; addIdeaToNote(idea); renderIdeas(); },
+    },
+      h("span", { class: "idea-top" }, h("strong", {}, idea.title), on ? h("span", { class: "idea-check" }, "✓ Selected") : null),
+      h("span", { class: "idea-desc" }, idea.description),
+      h("span", { class: "idea-meta" }, h("em", {}, "Angle: "), idea.angle),
+      h("span", { class: "idea-meta" }, h("em", {}, "Audience: "), idea.audience),
+      h("span", { class: "idea-meta" }, h("span", { class: "idea-format" }, idea.format)),
+      h("span", { class: "idea-why" }, h("em", {}, "Why it could work: "), idea.why_it_works));
+  };
+  host.replaceChildren(...[
+    ideaState.ideas.length ? h("div", { class: "idea-list", role: "radiogroup", "aria-label": "Suggested ideas" }, ...ideaState.ideas.map(card)) : null,
+    busy === "first" ? h("p", { class: "hint" }, "Understanding your product and thinking of ideas…") : null,
+    ideaState.error ? h("div", { class: "form-error", role: "alert" }, ideaState.error) : null,
+    h("div", { class: "idea-footer" },
+      h("button", { type: "button", class: "btn btn-ghost btn-sm", disabled: Boolean(busy) || first, onclick: () => fetchIdeas("more") },
+        ...(busy === "more" ? [h("span", { class: "spinner", "aria-hidden": "true" }), "Thinking…"] : ["Generate more ideas"])),
+      h("button", { type: "button", class: "btn btn-primary btn-sm", id: "ideas-continue", disabled: !ideaState.selected || Boolean(busy), onclick: () => {
+        createState.idea = ideaState.selected;
+        updateSubmitLabel(); renderIdeas(); refreshDraft();
+        $("#submit-button").focus();
+      } }, "Continue")),
+    h("p", { class: "hint" }, ideaState.selected ? "Selected. Press Continue, or pick another idea." : "Pick the idea you like, then press Continue.")].filter(Boolean));
 }
 
 /* Image model for the post (default = the server's). Providers without a key on the server are listed but disabled. */
@@ -749,6 +897,7 @@ function draftText() {
   const val = (name) => (form.elements[name]?.value || "").trim();
   const source = createState.source;
   if (source === "topic") return val("topic");
+  if (createState.idea) return `${createState.idea.title}\n\n${createState.idea.description}`;
   if (source === "website") return [val("website") && `A post about ${val("website")}`, val("website_notes")].filter(Boolean).join("\n\n");
   return val(source).slice(0, 600);
 }
@@ -774,7 +923,8 @@ function refreshDraft() {
     formats: createState.formats,
     text: draftText(),
     upload: draftState.uploadUrl,
-    imageKind: { poster: "ad creative", illustration: "illustration", none: "none", upload: "image" }[imageChoice()] || "image",
+    imageKind: createState.idea ? "image (made after the text is approved)"
+      : { poster: "ad creative", illustration: "illustration", infographic: "infographic", carousel: "carousel", none: "none", upload: "image" }[imageChoice()] || "image",
     videoAspect: video ? form.elements.video_aspect?.value || "16x9" : null,
     link: createState.source === "website" ? ($('input[name="website"]').value || "").trim() : "",
     active: draftState.active,
@@ -805,6 +955,9 @@ function setupSourceDropdown() {
     $("#source-title").textContent = $("strong", option).textContent;
     $("#source-desc").textContent = $("small", option).textContent;
     for (const panel of $$(".source-panel")) panel.hidden = panel.dataset.panel !== createState.source;
+    resetIdeas();
+    syncIdeasBlock();
+    refreshDraft();
     close(false);
     $(`.source-panel[data-panel="${createState.source}"] input, .source-panel[data-panel="${createState.source}"] textarea`)?.focus();
   };
@@ -826,6 +979,14 @@ function setupSourceDropdown() {
   document.addEventListener("click", (event) => {
     if (!menu.hidden && !$("#source-dropdown").contains(event.target)) close(false);
   });
+}
+
+// Only the settings that belong to the chosen kind of image are shown.
+function syncImageChoice() {
+  const choice = imageChoice();
+  $("#upload-box").hidden = choice !== "upload";
+  $("#ad-settings").hidden = choice !== "poster";
+  $("#image-settings").hidden = choice === "upload" || choice === "none";
 }
 
 function imageChoice() { return $('input[name="image_choice"]:checked').value; }
@@ -857,7 +1018,10 @@ function updateMediaMix() {
 
 function updateSubmitLabel() {
   const later = createState.when === "repeat" && $('input[name="start_date"]').value;
-  $("#submit-button").textContent = createState.when === "once" ? "Create post" : later ? "Schedule posts" : "Post now and repeat";
+  const ideas = Boolean(createState.idea);
+  $("#submit-button").textContent = createState.when === "once" ? (ideas ? "Write the content" : "Create post") : later ? "Schedule posts" : "Post now and repeat";
+  $("#submit-button").disabled = createState.busy;
+  $("#image-card").hidden = ideas;  // with a chosen idea the image is made after the text is approved
 }
 
 async function loadGroupChoices() {
@@ -884,7 +1048,7 @@ function buildRequest() {
 
   if (source === "topic") {
     if (!val("topic")) throw new Error("Enter a topic.");
-    data.append("topic", val("topic"));
+    data.append("topic", createState.idea ? createState.idea.title : val("topic"));
   } else if (source === "website") {
     if (!val("website")) throw new Error("Enter a website link or name.");
     data.append("website", val("website"));
@@ -904,8 +1068,9 @@ function buildRequest() {
     $$('input[name="group"]:checked').forEach((g) => data.append("whatsapp_group_ids", g.value));
   }
 
-  const choice = imageChoice();
-  if (choice === "none" && platforms.includes("instagram")) {
+  const picked = Boolean(createState.idea);
+  const choice = picked ? "none" : imageChoice();  // a chosen idea: text first, the image is made in the next step
+  if (choice === "none" && platforms.includes("instagram") && !picked) {
     throw new Error("Instagram posts need an image. Choose Ad creative, Illustration or upload one.");
   }
   const prefs = {
@@ -915,7 +1080,7 @@ function buildRequest() {
     emoji_level: val("emoji_level") || "minimal",
     include_hashtags: form.elements.include_hashtags.checked,
     image_mode: choice === "none" ? "none" : choice === "upload" ? "reuse_uploaded" : "generate",
-    image_style: choice === "illustration" ? "illustration" : "poster",
+    image_style: { illustration: "illustration", infographic: "infographic", carousel: "carousel" }[choice] || "poster",
     use_script_verbatim: source === "script" && form.elements.verbatim.checked,
   };
   if (videoChoice() === "generate") {
@@ -930,6 +1095,11 @@ function buildRequest() {
   const chosenFormats = Object.fromEntries(platforms.filter((p) => createState.formats[p] && createState.formats[p] !== "default")
     .map((p) => [p, createState.formats[p]]));
   if (Object.keys(chosenFormats).length) prefs.image_formats = chosenFormats;
+  if (picked) {
+    prefs.idea = createState.idea;
+    prefs.stage_images = true;
+    prefs.audience = val("audience") || createState.idea.audience.slice(0, 200);
+  }
   const pick = modelPick(createState.imageModel);
   if (pick.provider && choice !== "none" && choice !== "upload") { prefs.image_provider = pick.provider; prefs.image_model = pick.model; }
 

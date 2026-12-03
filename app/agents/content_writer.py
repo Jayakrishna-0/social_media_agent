@@ -83,6 +83,17 @@ class ContentWriterAgent(SocialAgent):
                 "claims about its product; never invent features, numbers, prices or customers, and never name competitors.\n"
                 + data.brand
             )
+        if prefs.objective:
+            parts.append(f"Campaign objective: {prefs.objective}")
+        if prefs.product:
+            parts.append(f"Product or service: {prefs.product}")
+        if prefs.idea:
+            i = prefs.idea
+            parts.append(
+                "The user chose this content idea. Write exactly this post: follow its angle, audience and format, and do "
+                f"not drift to another idea.\nTitle: {i.title}\nDescription: {i.description}\nAngle: {i.angle}\n"
+                f"Audience: {i.audience}\nFormat: {i.format}\nWhy it works: {i.why_it_works}"
+            )
         if prefs.audience:
             parts.append(f"Audience: {prefs.audience}")
         if prefs.offer:

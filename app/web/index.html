@@ -134,13 +134,13 @@
 
     <!-- CREATE ------------------------------------------------------------------------>
     <section class="view" id="view-create" hidden>
-      <div class="hero">
-        <h1>Create a post</h1>
-        <p>Tell us what to post about. We research it, write it, design a poster and publish it to the platforms you pick.</p>
-      </div>
 
       <div class="create-grid">
-        <form id="create-form" class="stack" novalidate>
+        <form id="create-form" class="stack create-pane" novalidate>
+          <div class="hero hero-compact">
+            <h1>Create a post</h1>
+            <p>Tell us what to post about. We research it, write it, design a poster and publish it to the platforms you pick.</p>
+          </div>
           <!-- 1. Source -->
           <div class="card">
             <div class="card-head"><span class="step-no">1</span><h2>What should the post be about?</h2></div>
@@ -195,10 +195,11 @@
               </label>
               <label class="check"><input type="checkbox" name="verbatim"> Publish my script exactly as written</label>
             </div>
-            <label class="field offer-field"><span>Offer or deal <em>(optional)</em></span>
-              <input name="offer" type="text" maxlength="200" placeholder="e.g. 20% off this week · Free demo for new customers" autocomplete="off">
-              <small>Shown on the ad exactly as you write it. We never make up discounts or prices.</small>
-            </label>
+            <div id="ideas-block" class="ideas-block" hidden>
+              <p class="hint" id="ideas-hint"></p>
+              <div class="idea-actions"><button type="button" class="btn btn-primary btn-sm" id="ideas-suggest">Suggest 3 ideas</button></div>
+              <div id="ideas-area" class="ideas" hidden></div>
+            </div>
           </div>
 
           <!-- 2. Platforms -->
@@ -226,8 +227,6 @@
                 <span class="platform-text"><strong>X (Twitter)</strong><small>Short post · 16:9 image</small></span>
               </label>
             </div>
-            <div id="format-picker" class="subpanel format-picker" hidden></div>
-            <div id="image-model-picker" class="subpanel format-picker" hidden></div>
             <div id="whatsapp-groups" class="subpanel" hidden>
               <p class="subpanel-title">WhatsApp groups</p>
               <div id="group-list" class="group-list"></div>
@@ -235,13 +234,21 @@
           </div>
 
           <!-- 3. Image -->
-          <div class="card">
+          <div class="card" id="image-card">
             <div class="card-head"><span class="step-no">3</span><h2>Image</h2></div>
-            <div class="choice-grid" role="radiogroup" aria-label="Image">
+            <p class="group-label">Made by AI</p>
+            <div class="choice-grid" role="radiogroup" aria-label="Image made by AI">
               <label class="choice"><input type="radio" name="image_choice" value="poster" checked>
                 <span><strong>Ad creative</strong><small>An eye-catching ad with a bold headline and your offer</small></span></label>
               <label class="choice"><input type="radio" name="image_choice" value="illustration">
                 <span><strong>Illustration</strong><small>A picture without text</small></span></label>
+              <label class="choice"><input type="radio" name="image_choice" value="infographic">
+                <span><strong>Infographic</strong><small>A structured visual with a title and key points</small></span></label>
+              <label class="choice"><input type="radio" name="image_choice" value="carousel">
+                <span><strong>Carousel</strong><small>3 to 5 slides in one design</small></span></label>
+            </div>
+            <p class="group-label">Or use your own</p>
+            <div class="choice-grid" role="radiogroup" aria-label="Your own image or none">
               <label class="choice"><input type="radio" name="image_choice" value="upload">
                 <span><strong>Upload my own</strong><small>PNG, JPEG, WebP or GIF</small></span></label>
               <label class="choice"><input type="radio" name="image_choice" value="none">
@@ -253,6 +260,18 @@
                 <img id="upload-preview" alt="" hidden>
                 <span id="upload-label">Click to choose an image</span>
               </label>
+            </div>
+            <div id="ad-settings" class="image-section">
+              <p class="group-label">Ad creative details</p>
+            <label class="field"><span>Offer or deal <em>(optional)</em></span>
+              <input name="offer" type="text" maxlength="200" placeholder="e.g. 20% off this week · Free demo for new customers" autocomplete="off">
+              <small>Shown on the ad exactly as you write it. We never make up discounts or prices.</small>
+            </label>
+            </div>
+            <div id="image-settings" class="image-section">
+              <p class="group-label">Size and model</p>
+              <div id="format-picker" class="subpanel format-picker" hidden></div>
+              <div id="image-model-picker" class="subpanel format-picker" hidden></div>
             </div>
           </div>
 
@@ -394,12 +413,17 @@
             <label class="check"><input type="checkbox" name="include_hashtags" checked> Add hashtags</label>
           </details>
 
-          <label class="check review-check">
-            <input type="checkbox" name="review" checked>
-            <span><strong>Let me review it first</strong> · see the image and text and approve before anything is posted</span>
-          </label>
-          <div class="form-error" id="form-error" role="alert" hidden></div>
-          <button class="btn btn-primary btn-lg" id="submit-button" type="submit">Create post</button>
+          <div class="action-bar">
+            <label class="check review-check">
+              <input type="checkbox" name="review" checked>
+              <span><strong>Let me review it first</strong> · see the text and image and approve before anything is posted</span>
+            </label>
+            <div class="form-error" id="form-error" role="alert" hidden></div>
+            <div class="action-buttons">
+              <button class="btn btn-ghost" id="reset-button" type="button">Clear form</button>
+              <button class="btn btn-primary btn-lg" id="submit-button" type="submit">Create post</button>
+            </div>
+          </div>
         </form>
 
         <!-- Result -->

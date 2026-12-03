@@ -19,6 +19,7 @@ from app.agents.base import SocialAgent, coerce_output
 from app.schemas.input_schema import ImageMode
 from app.schemas.post_schema import ImagePrompt, ImageResult, ImageStatus, ImageTextRead
 from app.utils.token_usage import record_usage
+from app.schemas.idea_schema import CarouselPlan, CreativeDirection
 from app.tools.image_providers import ImageProviderRegistry
 from app.tools.image_tools import ImageEditUnsupported, ImageProvider, store_generated_image
 from app.utils.image_models import ImageChoiceError
@@ -27,7 +28,7 @@ from app.utils.file_handler import UnsafePathError, resolve_project_path, safe_j
 from app.utils.logger import get_logger
 from app.utils.aspects import native_size
 from app.utils.media_handler import CORNERS, InvalidImageError, add_logo, cover_to_size, ensure_size, inspect_image_bytes
-from app.utils.retry_handler import retry_async
+from app.utils.retry_handler import PermanentError, retry_async
 
 log = get_logger(__name__)
 
@@ -37,7 +38,8 @@ class ImageInput(BaseModel):
     angle: str
     content: str
     image_mode: ImageMode = ImageMode.AUTO
-    image_style: Literal["poster", "illustration"] = "poster"
+    image_style: Literal["poster", "illustration", "infographic", "carousel"] = "poster"
+    direction: Optional[str] = None  # the user's own creative direction: followed first
     headline: Optional[str] = None  # the post's hook, fallback poster headline
     uploaded_image: Optional[str] = None  # stored filename inside the uploads directory
     promotional: bool = False  # design an ad creative instead of an informative poster
@@ -104,6 +106,41 @@ DESIGN_RULES: list[str] = [
     "named in the description may appear.",
     "No placeholder text, invented names, prices or statistics: every word in the image is one of the texts listed "
     "below, in large, clear, perfectly spelled letters.",
+]
+
+# Infographic ("infographic" style): an information graphic with a clear structure and readable text.
+INFOGRAPHIC_RULES: list[str] = [
+    "Context: you are a senior information designer. Design the single image for a social media post as an INFOGRAPHIC "
+    "that explains the post's key information at a glance. Read the post: what must the reader learn?",
+    "Structure: a title at the top, then 3 to 5 clearly separated sections (numbered steps, a vertical flow or a neat "
+    "grid), each with one simple icon, a short bold label and one short line. Describe this layout precisely in "
+    "'prompt': where the title sits, how the sections are arranged and connected, the colour palette (one main colour "
+    "plus one accent), the icon style and the background. No photos of people, no clutter.",
+    "Readability: little text, large letters, strong contrast, generous spacing, everything aligned on a grid.",
+    "'headline' = the infographic title, 3 to 6 words, true to the post. 'subheadline' = one supporting line of at "
+    "most 10 words. 'key_points' = 3 to 5 sections, each written as 'Label: line', the label 1 to 3 words and the line "
+    "4 to 8 plain words. 'call_to_action' = 2 or 3 words (may be empty). 'concept' = the idea in one sentence.",
+]
+INFOGRAPHIC_DESIGN: list[str] = [
+    "Quality: a clean, professional infographic with a clear visual hierarchy: title first, then the sections in "
+    "reading order. Flat, modern vector style with consistent icons and perfectly aligned elements.",
+    "Colour: the brand colour below as the main colour with one accent; without a brand colour, the palette in the "
+    "description. High contrast between text and background.",
+    "Typography: the title is large and bold; each section has a bold label with its line under it in a smaller regular "
+    "weight. Letters are large, sharp and perfectly legible; nothing is cramped or overlapping.",
+    "No website address, footer bar, copyright symbol, signature or watermark anywhere; the corners stay clean.",
+    "Never draw the advertised brand's own logo or name: the real logo is added afterwards.",
+    "No placeholder text, invented names, prices or statistics: every word in the image is one of the texts listed "
+    "below, in large, clear, perfectly spelled letters.",
+]
+CAROUSEL_DESIGN: list[str] = [
+    "Consistency: this slide belongs to one carousel. Use EXACTLY the shared design system given (palette, background, "
+    "typography, icon style, margins) so all slides look like one family.",
+    "Typography: the headline is large, bold and perfectly legible on a calm area; the supporting line is smaller. "
+    "Generous margins, one clear focal point, polished modern rendering.",
+    "No website address, footer bar, copyright symbol, signature, watermark or slide counter anywhere.",
+    "Never draw the advertised brand's own logo or name: the real logo is added afterwards.",
+    "No invented names, prices or statistics: every word in the image is one of the texts listed below, spelled exactly.",
 ]
 
 # What the planner must return. This is the data contract, not creative direction.
@@ -187,10 +224,10 @@ def split_feature(point: str) -> tuple[str, str]:
     return point.strip(), ""
 
 
-def image_texts(design: ImagePrompt, headline: Optional[str], offer: Optional[str]) -> list[tuple[str, str]]:
+def image_texts(design: ImagePrompt, headline: Optional[str], offer: Optional[str], max_points: int = 4) -> list[tuple[str, str]]:
     """The exact (label, text) pairs the image shows; the spelling check expects the same list."""
     texts = [("Headline", _short(design.headline or headline or "", 8)), ("Subheadline", _short(design.subheadline, 12))]
-    for point in [p for p in design.key_points if p.strip()][:4]:
+    for point in [p for p in design.key_points if p.strip()][:max_points]:
         title, detail = split_feature(point)
         texts.append(("Feature title", _short(title, 4)))
         if detail:
@@ -211,9 +248,10 @@ def final_image_prompt(
     brand_color: Optional[str] = None,
     logo_corner: Optional[str] = None,
     canvas: str = "",
+    rules: Optional[list[str]] = None,
 ) -> str:
     """The prompt sent to the image model: the planned image, the design rules and the exact text."""
-    lines = [design.prompt.strip(), *(DESIGN_RULES if with_text else [])]
+    lines = [design.prompt.strip(), *((rules or DESIGN_RULES) if with_text else [])]
     if canvas:
         lines.append(canvas)
     if brand_color:
@@ -343,10 +381,16 @@ class ImageGeneratorAgent(SocialAgent):
             return ImageResult(status=status, error="No image generation provider configured")
 
         try:
-            poster = data.image_style == "poster"
-            offer_text = data.offer if poster and data.promotional else None
-            rules = [*(PLANNER_RULES if poster else []), POSTER_OUTPUT if poster else ILLUSTRATION_OUTPUT, *FACT_RULES]
+            if data.image_style == "carousel":
+                return await self._run_carousel(data, provider)
+            infographic = data.image_style == "infographic"
+            poster = data.image_style in ("poster", "infographic")  # designed images: they carry the approved text
+            offer_text = data.offer if data.image_style == "poster" and data.promotional else None
+            rules = [*(INFOGRAPHIC_RULES if infographic else PLANNER_RULES if poster else []),
+                     POSTER_OUTPUT if poster else ILLUSTRATION_OUTPUT, *FACT_RULES]
             context = [
+                f"Creative direction from the user (follow it; it replaces your own concept choices, but never add facts the post does not state): {data.direction.strip()[:1200]}"
+                if data.direction and data.direction.strip() else "",
                 f"Original topic: {data.original_topic}",
                 f"Angle: {data.angle}",
                 f"The user's request (follow it first): {data.user_request[:1000]}" if data.user_request else "",
@@ -359,7 +403,7 @@ class ImageGeneratorAgent(SocialAgent):
             )
             drop_brand_mentions(prompt, data.brand_name)
             ground_texts(prompt, f"{data.content}\n{data.offer or ''}", data.headline)
-            texts = image_texts(prompt, data.headline, offer_text) if poster else []
+            texts = image_texts(prompt, data.headline, offer_text, 5 if infographic else 4) if poster else []
             # The real logo is fetched first so the image model only reserves space when there is one to place.
             logo = await fetch_logo(data.logo_urls) if poster and data.logo_urls else None
             # The logo goes to a random corner; add_logo moves it if that corner turns out busy.
@@ -418,6 +462,7 @@ class ImageGeneratorAgent(SocialAgent):
             brand_color=data.brand_color if poster else None,
             logo_corner=corner,
             canvas=canvas_rule(size),
+            rules=INFOGRAPHIC_DESIGN if data.image_style == "infographic" else None,
         )
         width, height = (int(v) for v in size.lower().split("x"))
         asked = native_size(width, height)  # models take multiples of 16; the result is resized to exactly `size`
@@ -433,6 +478,123 @@ class ImageGeneratorAgent(SocialAgent):
                 log.warning("Could not place the logo on the image: %s", exc)
         path, info = store_generated_image(raw, self.settings.generated_images_dir)
         return path, info, final_prompt, warnings
+
+    async def _run_carousel(self, data: ImageInput, provider: ImageProvider) -> ImageResult:
+        """3 to 5 slides that share one design system. One planning call, then one image per slide (all at once)."""
+        size = next(iter(data.sizes.values()), self.settings.image_size)  # the first channel's shape
+        source = f"{data.content}\n{data.offer or ''}"
+        prompt = (
+            "Plan a social media CAROUSEL (swipeable slides) for this post. First define ONE design system shared by "
+            "every slide (palette with a main and an accent colour, background style, typography, icon style) in 'style'. "
+            "Then write 3 to 5 slides: slide 1 is a scroll-stopping hook, the middle slides each make one point from the "
+            "post, the last is a call to action. Each slide has a headline (at most 6 words) and an optional supporting line "
+            "(at most 14 words). Use only facts the post states; never invent numbers, prices or offers; never name the brand.\n"
+            + (f"Creative direction from the user (follow it): {data.direction.strip()[:1200]}\n" if data.direction and data.direction.strip() else "")
+            + (f"The user's request (follow it first): {data.user_request[:800]}\n" if data.user_request else "")
+            + f"Topic: {data.original_topic}\nAngle: {data.angle}\nPost:\n{data.content[:1800]}"
+        )
+        plan: CarouselPlan = await self.ask(prompt, schema=CarouselPlan)
+        slides = []
+        for slide in plan.slides[:5]:
+            headline = _short(slide.headline, 8)
+            if not headline or not grounded(headline, source):
+                continue
+            body = _short(slide.body, 16)
+            slides.append((headline, body if grounded(body, source) else ""))
+        if len(slides) < 2:
+            raise PermanentError("The AI could not plan a carousel from this post. Try again or change the creative direction.")
+        logo = await fetch_logo(data.logo_urls) if data.logo_urls else None
+        corner = random.choice(CORNERS) if logo is not None else None
+        width, height = (int(v) for v in size.lower().split("x"))
+        asked = native_size(width, height)
+
+        async def one(index: int, headline: str, body: str):
+            role = "the cover slide: a bold hook" if index == 0 else "the final slide: a clear call to action" if index == len(slides) - 1 else "a content slide: one point"
+            texts = [("Headline", headline), *([("Supporting line", body)] if body else [])]
+            lines = [
+                f"Slide {index + 1} of {len(slides)} of ONE social media carousel; this is {role}.",
+                f"Shared design system for ALL slides: {plan.style.strip()}",
+                *CAROUSEL_DESIGN, canvas_rule(size),
+                *([f"Brand colour: {data.brand_color}."] if data.brand_color else []),
+                *([logo_space(corner)] if corner else []),
+                "Show ONLY the text below, spelled exactly as written, and no other words or letters:",
+                *[f'- {label}: "{text}"' for label, text in texts],
+            ]
+            final = "\n".join(lines)
+            raw = await retry_async(lambda: provider.generate_image(final, asked), self.policy, label="image generation")
+            warnings: list[str] = []
+            if self.settings.image_text_check and self.llm_available:
+                raw, warnings = await self._check_spelling(raw, final, [t for _, t in texts], asked, provider)
+            raw = ensure_size(raw, width, height)
+            if logo is not None:
+                try:
+                    raw = add_logo(raw, logo, preferred=corner)
+                except Exception as exc:
+                    log.warning("Could not place the logo on slide %s: %s", index + 1, exc)
+            path, info = store_generated_image(raw, self.settings.generated_images_dir)
+            return path, info, raw, warnings
+
+        results = await asyncio.gather(*(one(i, h, b) for i, (h, b) in enumerate(slides)), return_exceptions=True)
+        if isinstance(results[0], BaseException):
+            raise results[0]
+        done = [r for r in results if not isinstance(r, BaseException)]
+        warnings = [w for r in done for w in r[3]]
+        if len(done) < len(results):
+            warnings.append(f"{len(results) - len(done)} carousel slide(s) could not be made and were left out.")
+        if len(set(data.sizes.values())) > 1:
+            warnings.append(f"Carousel slides are {width}×{height}; channels with another shape show the cover cropped to their shape.")
+        cover_path, cover_info, cover_raw, _ = done[0]
+        return ImageResult(
+            status=ImageStatus.GENERATED, provider=provider.name, model=provider.model or None,
+            path=to_project_relative(cover_path), mime_type=cover_info.mime_type, width=cover_info.width, height=cover_info.height,
+            size_bytes=cover_info.size_bytes, prompt=plan.style, alt_text=plan.alt_text or None,
+            concept=f"Carousel: {slides[0][0]}", warnings=warnings,
+            slides=[to_project_relative(r[0]) for r in done],
+            variants=self._crop_variants(cover_raw, data.sizes),
+        )
+
+    async def suggest_direction(
+        self, creative_type: str, topic: str, headline: Optional[str], content: str, description: Optional[str] = None,
+        brand_name: Optional[str] = None, platforms: tuple[str, ...] = (),
+    ) -> str:
+        """An editable visual direction written from the approved text, before any image is made."""
+        kind = {
+            "ad": "an AD CREATIVE: a bold promotional visual with a headline, key benefits and a call to action",
+            "illustration": "an ILLUSTRATION: a picture without any text",
+            "infographic": "an INFOGRAPHIC: a structured information graphic with a title and 3 to 5 labelled sections",
+            "carousel": "a CAROUSEL: 3 to 5 swipeable slides that share one design system (hook, points, call to action)",
+        }.get(creative_type, "a social media image")
+        prompt = (
+            f"Write the visual direction for {kind}. Base it on the approved post below. In 2 to 4 sentences describe the "
+            "mood, colours (name a main colour), the main subject or layout, how text and the call to action are placed, and "
+            "the style. Do not add facts, prices or offers the post does not state, and never describe the brand's logo.\n"
+            f"Topic: {topic}\nHeadline: {headline or '(none)'}\n"
+            + (f"Description: {description}\n" if description else "")
+            + (f"Channels: {', '.join(platforms)}\n" if platforms else "")
+            + f"Post:\n{content[:1800]}"
+        )
+        direction: CreativeDirection = await self.ask(prompt, schema=CreativeDirection)
+        return " ".join(direction.direction.split())[:900]
+
+    async def edit_carousel(
+        self, slides: list[str], instruction: str, sizes: dict[str, str],
+        selection: Optional[tuple[Optional[str], Optional[str]]] = None,
+    ) -> ImageResult:
+        """The same change on every slide (each at its own size), so the carousel stays one family."""
+        from PIL import Image as PILImage
+
+        base = [self.settings.generated_images_dir, self.settings.upload_dir]
+        with PILImage.open(resolve_project_path(slides[0], base)) as first:
+            size = f"{first.width}x{first.height}"
+        parts = await asyncio.gather(*(self.edit({size: p}, instruction, {"slide": size}, selection) for p in slides))
+        failed = next((r for r in parts if r.status != ImageStatus.GENERATED), None)
+        if failed is not None:
+            return failed  # nothing is replaced when one slide could not be edited
+        cover = resolve_project_path(parts[0].path, base).read_bytes()
+        return parts[0].model_copy(update={
+            "slides": [r.path for r in parts], "variants": self._crop_variants(cover, sizes),
+            "concept": f"Edited carousel: {instruction.strip()[:100]}",
+        })
 
     async def edit(
         self, sources: dict[str, str], instruction: str, sizes: dict[str, str],

@@ -168,7 +168,25 @@ function splitPostText(text) {
   return m ? { caption: m[1].trimEnd(), tags: m[2].trim().split(/\s+/) } : { caption: String(text || ""), tags: [] };
 }
 
+/** Step 5B: what can be made for the picture. The first four are drawn by the image model. */
+const CREATIVE_TYPES = [
+  { id: "ad", label: "Ad creative", hint: "Bold headline, key benefits and a call to action" },
+  { id: "illustration", label: "Illustration", hint: "A picture without text" },
+  { id: "infographic", label: "Infographic", hint: "A structured visual: title and 3 to 5 labelled points" },
+  { id: "carousel", label: "Carousel", hint: "3 to 5 swipeable slides in one design" },
+  { id: "upload", label: "Upload image", hint: "Your own PNG, JPEG, WebP or GIF" },
+  { id: "none", label: "No image", hint: "Post the text only" },
+];
+const STYLE_TO_TYPE = { poster: "ad", illustration: "illustration", infographic: "infographic", carousel: "carousel" };
+const UPLOAD_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+const UPLOAD_MAX_MB = 8;
+const DIRECTION_EXAMPLE = "e.g. Create a professional promotional visual with a modern blue background, the product in the centre, clean typography and a clear call to action.";
+
 const BUSY_TEXT = {
+  creative: "Designing your image from the approved text. A carousel takes a little longer.",
+  direction: "Writing a visual direction from your post…",
+  approve: "Saving…",
+  noimage: "Removing the picture…",
   image: "Designing a new picture for each channel. This takes up to a minute.",
   editImage: "The image model is editing your picture. This takes up to a minute.",
   text: "Writing again from the same research…",
@@ -187,13 +205,18 @@ function platformPreview(record, { editable = false, onRecord = null } = {}) {
   let busy = null;       // the running action
   let error = "";
   let picked = null;     // the image model the user picked for the next action (null = the one saved with the post)
+  let creativeType = null;   // Step 5B: the creative type chosen in the panel (null = the one the post uses)
+  let directionDraft = null; // the creative direction the user is typing (null = the saved one)
+  let slideIndex = 0;        // the carousel slide on show
+  let slideKey = "";
   const drafts = {};     // what the user is typing in the content form, per platform
   const root = h("div", { class: "pv" });
   const textarea = (rows, label, placeholder) => h("textarea", { rows: String(rows), maxlength: "1500", "aria-label": label, placeholder });
   const ideas = textarea(2, "Your ideas for the AI", "Optional. e.g. Make it about saving time. Use a calmer picture with blue tones.");
   const imageInstruction = textarea(3, "What should change in the image", "e.g. Change the background to a sunset beach");
   const contentInstruction = textarea(2, "What should change in the post", "e.g. Make it shorter and end with a question");
-  const fileInput = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp", hidden: true });
+  const fileInput = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp,image/gif", hidden: true });
+  const creativeDirection = textarea(4, "Creative direction", DIRECTION_EXAMPLE);
   const url = (path) => `/api/posts/${encodeURIComponent(current.execution_id)}/${path}`;
 
   const savedKey = () => modelKey(current.preferences?.image_provider, current.preferences?.image_model);
@@ -204,7 +227,7 @@ function platformPreview(record, { editable = false, onRecord = null } = {}) {
     busy = kind; error = ""; render();
     try {
       current = await call();   // only a successful answer replaces what is on screen
-      picked = null;            // the model that worked is now saved with the post
+      if (kind !== "direction") picked = null;  // the model that worked is now saved with the post
       onRecord?.(current);
       if (done) toast(done);
       return true;
@@ -228,6 +251,8 @@ function platformPreview(record, { editable = false, onRecord = null } = {}) {
     const file = fileInput.files[0];
     fileInput.value = "";
     if (!file) return;
+    if (!UPLOAD_TYPES.includes(file.type)) { error = "Choose a PNG, JPEG, WebP or GIF image."; render(); return; }
+    if (file.size > UPLOAD_MAX_MB * 1024 * 1024) { error = `That image is larger than ${UPLOAD_MAX_MB} MB. Choose a smaller one.`; render(); return; }
     const form = new FormData();
     form.append("image", file);
     run("upload", () => api(url("image"), { method: "POST", form, timeout: 120000 }), "Your image is in the preview");
@@ -306,6 +331,7 @@ function platformPreview(record, { editable = false, onRecord = null } = {}) {
     const parts = splitPostText(payload.text);
     const d = drafts[platform] || (drafts[platform] = {
       title: current.content_headline || "", caption: parts.caption, tags: parts.tags.join(" "), cta: current.preferences?.call_to_action || "",
+      desc: current.content_descriptions?.[platform] || current.content_description || "",
     });
     const field = (label, key, node) => {
       node.value = d[key];
@@ -316,7 +342,7 @@ function platformPreview(record, { editable = false, onRecord = null } = {}) {
     const save = () => {
       const tags = d.tags.split(/[\s,]+/).filter(Boolean);
       if (!d.caption.trim()) { error = "The caption cannot be empty."; render(); return; }
-      run("saveText", () => send("content", { platform, caption: d.caption, hashtags: tags, title: d.title || null, call_to_action: d.cta || null }, "PUT"),
+      run("saveText", () => send("content", { platform, caption: d.caption, hashtags: tags, title: d.title || null, call_to_action: d.cta || null, description: d.desc }, "PUT"),
         `${PLATFORMS[platform].label} post saved`).then((ok) => { if (ok) delete drafts[platform]; });
     };
     const applyAi = () => {
@@ -327,8 +353,11 @@ function platformPreview(record, { editable = false, onRecord = null } = {}) {
       });
     };
     return h("div", { class: "pv-panel" },
-      field("Post title", "title", h("input", { type: "text", maxlength: "200", "aria-label": "Post title" })),
-      field(`Caption for ${PLATFORMS[platform].label}`, "caption", caption),
+      h("p", { class: "pv-hint" }, `This is the ${PLATFORMS[platform].label} version. Every channel keeps its own text; your edits stay when you switch channel.`),
+      field("Headline", "title", h("input", { type: "text", maxlength: "200", "aria-label": "Headline" })),
+      field(`Main caption for ${PLATFORMS[platform].label}`, "caption", caption),
+      field("Description", "desc", h("textarea", { rows: "2", maxlength: "400", "aria-label": "Description", placeholder: "One short sentence describing the post and its picture" })),
+      h("small", { class: "pv-hint" }, "The description is the picture's description (LinkedIn alt text) and guides the image. It is not added to the caption."),
       h("div", { class: "row-2" },
         field("Hashtags", "tags", h("input", { type: "text", maxlength: "400", placeholder: "#tag #another", "aria-label": "Hashtags" })),
         field("Call to action", "cta", h("input", { type: "text", maxlength: "200", placeholder: "e.g. Book a demo", "aria-label": "Call to action" }))),
@@ -339,6 +368,84 @@ function platformPreview(record, { editable = false, onRecord = null } = {}) {
         h("small", {}, "Changes every channel's post and keeps the rest as it is.")),
       withChips(contentInstruction, CONTENT_EDIT_IDEAS, lock),
       h("div", { class: "pv-panel-actions" }, button("editText", "Apply with AI", applyAi, "btn-primary", "Changing…")));
+  }
+
+  /* ----- Step 5A: approve the written content, Step 5B: create the image from it */
+  const staged = () => Boolean(current.preferences?.stage_images);
+  const approved = () => !staged() || current.content_approved;
+  const typeNow = () => creativeType || STYLE_TO_TYPE[current.preferences?.image_style] || "ad";
+  const approveButton = () => button("approve", "Approve written content", () => run("approve", () => send("approve-content"), "Written content approved").then((ok) => {
+    if (ok) { panel = "creative"; render(); }
+  }), "btn-primary", "Approving…");
+
+  function creativePanel() {
+    const lock = busy !== null;
+    const gated = staged() && !current.content_approved;
+    const type = typeNow();
+    const drawn = ["ad", "illustration", "infographic", "carousel"].includes(type);
+    const typeButtons = CREATIVE_TYPES.map((t) => h("button", {
+      type: "button", role: "radio", class: `pv-type${t.id === type ? " on" : ""}`, "aria-checked": String(t.id === type), disabled: lock || gated,
+      onclick: () => { creativeType = t.id; error = ""; render(); },
+    }, h("strong", {}, t.label), h("small", {}, t.hint)));
+    const direction = () => (directionDraft ?? current.preferences?.creative_direction ?? "");
+    creativeDirection.value = direction();
+    creativeDirection.disabled = lock || gated;
+    creativeDirection.oninput = () => { directionDraft = creativeDirection.value; };
+    const generate = () => run("creative", () => send("regenerate-image", {
+      creative_type: type, direction: direction().trim() || null, suggestion: null, ...choice(),
+    }), `${CREATIVE_TYPES.find((t) => t.id === type).label} ready`).then((ok) => { if (ok) directionDraft = null; });
+    const suggest = () => run("direction", () => send("creative-direction", { creative_type: type }).then((r) => {
+      directionDraft = r.direction;
+      return current;  // the post itself did not change
+    }), "Direction written: edit it before you generate");
+    const has = Boolean(current.image_path);
+    return h("div", { class: "pv-panel" },
+      h("p", { class: "section-title" }, "Image creative"),
+      gated ? h("div", { class: "banner banner-warn" }, h("div", {}, h("strong", {}, "Approve the written content first"),
+        h("span", {}, "The image is made from the approved text, so it matches your message."), approveButton())) : null,
+      h("div", { class: "pv-types", role: "radiogroup", "aria-label": "Creative type" }, ...typeButtons),
+      drawn ? h("label", { class: "field" }, h("span", {}, "Creative direction ", h("em", {}, "(editable)")), creativeDirection,
+        h("small", {}, "Describe the look you want. Leave it empty and the AI plans the visual from your approved text. Brand colours and your logo are added automatically.")) : null,
+      drawn ? h("div", { class: "pv-panel-actions" },
+        button("direction", "Suggest a direction", suggest, "btn-ghost", "Writing…"),
+        h("button", { type: "button", class: "btn btn-primary btn-sm", disabled: lock || gated, "aria-busy": String(busy === "creative"), onclick: generate },
+          ...(busy === "creative" ? spin("Designing…") : [has ? "Regenerate image" : "Generate image"]))) : null,
+      type === "upload" ? h("div", { class: "pv-panel-actions" },
+        h("p", { class: "pv-hint" }, `PNG, JPEG, WebP or GIF, up to ${UPLOAD_MAX_MB} MB. It is cropped to each channel's shape and shown in the preview.`),
+        button("upload", "Choose an image", () => fileInput.click(), "btn-primary", "Uploading…")) : null,
+      type === "none" ? h("div", { class: "pv-panel-actions" },
+        h("p", { class: "pv-hint" }, "The post goes out as text only. Your earlier pictures stay in the image versions."),
+        button("noimage", "Post without an image", () => {
+          if (confirm("Post without an image? You can restore an earlier picture from the image versions.")) run("noimage", () => send("remove-image"), "The post has no image now");
+        }, "btn-primary", "Removing…")) : null,
+      has && drawn ? h("p", { class: "pv-hint" }, "Edit image changes the current picture; Regenerate designs a new one. Every picture stays in the image versions.") : null);
+  }
+
+  function stepBar() {
+    if (!staged()) return null;
+    return h("div", { class: `pv-stepbar${current.content_approved ? " done" : ""}`, role: "group", "aria-label": "Steps" },
+      h("div", {}, h("strong", {}, "Step 5 · A. Written content"),
+        h("small", {}, current.content_approved ? "Approved. The image is made from this text. Changing the text asks for approval again." : "Check and edit each channel's text, then approve it. The image comes next.")),
+      current.content_approved ? h("span", { class: "pv-chip-ok" }, "✓ Approved") : approveButton());
+  }
+
+  /* ----- a carousel: slide preview and navigation */
+  function carouselControls() {
+    const slides = current.image_slides || [];
+    if (slides.length < 2) return null;
+    const go = (step) => { slideIndex = (slideIndex + step + slides.length) % slides.length; render(); };
+    return h("div", { class: "pv-carousel", role: "group", "aria-label": "Carousel slides" },
+      h("div", { class: "pv-carousel-bar" },
+        h("button", { type: "button", class: "btn btn-ghost btn-sm", "aria-label": "Previous slide", onclick: () => go(-1) }, "‹ Previous"),
+        h("strong", {}, `Slide ${slideIndex + 1} of ${slides.length}`),
+        h("button", { type: "button", class: "btn btn-ghost btn-sm", "aria-label": "Next slide", onclick: () => go(1) }, "Next ›")),
+      h("div", { class: "pv-strip" }, ...slides.map((path, i) => {
+        const img = h("img", { alt: `Slide ${i + 1}` });
+        loadImage(img, path);
+        return h("button", { type: "button", class: `pv-thumb${i === slideIndex ? " on" : ""}`, "aria-label": `Show slide ${i + 1}`, "aria-current": String(i === slideIndex),
+          onclick: () => { slideIndex = i; render(); } }, img, h("small", {}, i === 0 ? "1 · cover" : String(i + 1)));
+      })),
+      h("small", { class: "pv-hint" }, "Slide 1 is the cover. This version posts the cover on each channel; the other slides are for preview."));
   }
 
   /* ----- earlier pictures and texts */
@@ -379,6 +486,8 @@ function platformPreview(record, { editable = false, onRecord = null } = {}) {
     if (!platforms.length) { root.replaceChildren(); return; }
     if (!platforms.includes(active)) active = platforms[0];
     const formats = current.preferences?.image_formats || {};
+    const key = (current.image_slides || []).join("|");
+    if (key !== slideKey) { slideKey = key; slideIndex = 0; }
     const name = current.website_title || null;
     const slide = (platform) => {
       const payload = payloads[platform];
@@ -386,8 +495,14 @@ function platformPreview(record, { editable = false, onRecord = null } = {}) {
       const notes = [];
       if (groups !== null) notes.push(`Goes to ${groups} WhatsApp group${groups === 1 ? "" : "s"}.`);
       if (payload.video_path && payload.image_path) notes.push("The image goes out as its own post after the video.");
+      const slides = current.image_slides || [];
+      let media = mediaFor(payload, current);
+      if (slides.length > 1 && !payload.video_path) {
+        media = h("img", { class: "pv-img", alt: `Carousel slide ${slideIndex + 1} of ${slides.length}` });
+        loadImage(media, slides[slideIndex]);
+      }
       return previewSlide(platform, {
-        name, media: mediaFor(payload, current), text: payload.text, note: notes.join(" "), format: formatOf(platform, formats),
+        name, media, text: payload.text, note: notes.join(" "), format: formatOf(platform, formats),
         placeholder: current.image_status === "FAILED" ? "The image could not be made" : "No image",
       });
     };
@@ -404,15 +519,20 @@ function platformPreview(record, { editable = false, onRecord = null } = {}) {
       h("p", { class: "section-title" }, editable ? "Preview: exactly what will be posted" : "Exactly what will be posted"),
       current.content_headline ? h("h3", { class: "pv-title" }, current.content_headline) : null,
       previewShell(platforms, active, { formats, onSelect: (p) => { active = p; error = ""; render(); }, slide }),
+      carouselControls(),
       ...imageWarnings.map((w) => h("div", { class: "banner banner-warn" }, h("div", {}, h("span", {}, w)))),
+      editable ? stepBar() : null,
       editable ? formatRow(active) : null,
       editable ? modelRow() : null,
+      editable ? h("div", { class: "pv-steps", role: "group", "aria-label": "Create the image" },
+        button("creativeToggle", panel === "creative" ? "Close image creative" : "Image creative", () => { panel = panel === "creative" ? null : "creative"; error = ""; render(); }, panel === "creative" ? "btn-ghost" : "btn-primary")) : null,
       actions,
       editable ? h("label", { class: "field pv-ideas" }, h("span", {}, "Your ideas for Regenerate ", h("em", {}, "(optional)")), ideas,
         h("small", {}, "Regenerate follows your ideas first. Leave it empty for a fresh version. Changing the text keeps your image, and the other way round.")) : null,
       editable ? withChips(ideas, IDEAS, lock) : null,
       busy && BUSY_TEXT[busy] ? h("div", { class: "banner banner-info", role: "status" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("div", {}, h("span", {}, BUSY_TEXT[busy]))) : null,
       error ? h("div", { class: "form-error", role: "alert" }, error) : null,
+      editable && panel === "creative" ? creativePanel() : null,
       editable && panel === "image" ? imagePanel() : null,
       editable && panel === "content" ? contentPanel(active, payload) : null,
       ...(editable ? versions(active) : []),

@@ -146,6 +146,7 @@ class ImageResult(BaseModel):
     variants: dict[str, str] = Field(default_factory=dict)  # platform -> image path in that platform's shape
     provider: Optional[str] = None  # the image provider / model that drew it (None: an upload)
     model: Optional[str] = None
+    slides: list[str] = Field(default_factory=list)  # a carousel: every slide's path (path is the first slide)
 
 
 class VideoStatus(str, Enum):
@@ -172,6 +173,7 @@ class CaptionSet(BaseModel):
     instagram_caption: str = Field(default="", description="Engaging Instagram caption (without hashtags)")
     twitter_text: str = Field(default="", description="Single tweet under 240 characters (without hashtags)")
     hashtags: list[str] = Field(default_factory=list, description="Relevant hashtags without spaces")
+    description: str = Field(default="", description="One plain sentence (under 25 words) that describes the post and its picture")
 
 
 class CondensedText(BaseModel):
@@ -227,6 +229,7 @@ class ImageVersion(BaseModel):
     alt_text: Optional[str] = None
     provider: Optional[str] = None  # which image provider / model made this picture
     model: Optional[str] = None
+    slides: list[str] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=utcnow)
 
 
@@ -243,6 +246,8 @@ class ContentVersion(BaseModel):
     twitter_text: Optional[str] = None
     hashtags: list[str] = Field(default_factory=list)
     texts: dict[str, str] = Field(default_factory=dict)  # platform -> exactly what that platform posts
+    description: Optional[str] = None
+    descriptions: dict[str, str] = Field(default_factory=dict)  # platform -> its own description when edited
     created_at: datetime = Field(default_factory=utcnow)
 
 
@@ -333,6 +338,10 @@ class ExecutionRecord(BaseModel):
     content_version_id: Optional[str] = None
     image_provider: Optional[str] = None  # which image provider / model drew the current picture
     image_model: Optional[str] = None
+    image_slides: list[str] = Field(default_factory=list)  # a carousel's slides (empty for a single picture)
+    content_approved: bool = False  # Step 5: the user approved the written content (the picture is made after this)
+    content_description: Optional[str] = None  # the AI's short description of the post
+    content_descriptions: dict[str, str] = Field(default_factory=dict)  # platform -> the user's own edit of it
     image_concept: Optional[str] = None  # so later ads on the topic use a different idea and style
     image_art_style: Optional[str] = None
     uploaded_image: Optional[str] = None

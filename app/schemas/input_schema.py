@@ -7,6 +7,7 @@ from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.tools.website_tools import find_url
+from app.schemas.idea_schema import ContentIdea
 from app.utils.aspects import UnknownImageFormatError, normalize_formats
 from app.utils.image_models import REMOVED_PROVIDERS, ImageChoiceError, normalize_selection
 
@@ -61,7 +62,8 @@ class ContentPreferences(BaseModel):
     offer: Optional[str] = Field(default=None, max_length=200)
     image_mode: ImageMode = ImageMode.AUTO
     # "poster": designed graphic with headline, key points and the website; "illustration": picture without text.
-    image_style: Literal["poster", "illustration"] = "poster"
+    # poster = Ad creative; illustration: no text; infographic: structured information graphic; carousel: several slides.
+    image_style: Literal["poster", "illustration", "infographic", "carousel"] = "poster"
     allow_post_without_image: bool = True
     # Motion-graphics video written by Claude Code and rendered locally (takes several minutes).
     video_mode: Literal["none", "generate"] = "none"
@@ -81,6 +83,13 @@ class ContentPreferences(BaseModel):
     # Picture format per platform, e.g. {"instagram": "story"}; a missing platform uses its default
     # (see app/utils/aspects.py PLATFORM_IMAGE_CONFIG).
     image_formats: dict[str, str] = Field(default_factory=dict)
+    # Step 3 / Step 5: the campaign and the idea the user chose (the writer follows them).
+    objective: Optional[str] = Field(default=None, max_length=300)
+    product: Optional[str] = Field(default=None, max_length=300)
+    idea: Optional[ContentIdea] = None
+    # Step 5: write the text first and make the picture after the user approved the text.
+    stage_images: bool = False
+    creative_direction: Optional[str] = Field(default=None, max_length=1200)  # the visual direction the user last used
     # The image model for this post (see GET /api/posts/image-providers); both empty = the server default.
     image_provider: Optional[str] = None
     image_model: Optional[str] = None

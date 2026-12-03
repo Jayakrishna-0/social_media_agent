@@ -294,3 +294,21 @@ There are no fixed reference layouts. `PLANNER_RULES` are a structured creative 
 - Only OpenAI and Gemini are offered. FLUX (`bfl`) and Stability were removed; a saved post that names them loads normally,
   uses the server default from then on, and keeps its old pictures and their history labels. New requests naming them get 422.
 - Image versions record which provider/model drew each picture.
+
+## Idea-first, text-first workflow (Steps 3 and 5)
+
+**Step 3 – AI suggests ideas.** Ideas are not a dropdown source. They appear under the topic, website or text the user gave (not for a finished script). Entering a website link or pasting text starts it automatically with 3 ideas. A topic uses a "Suggest 3 ideas" button. The server reads the website first (or the text) and the ideas are based on it. Ideas are optional: "Create post" still works without one. The UI calls `POST /api/posts/ideas` (`IdeaSuggester`, `app/agents/idea_suggester.py`, schemas in `app/schemas/idea_schema.py`). It returns 3–5 ideas (title, description, angle, audience, format, why it could work) from the saved brand profile plus product, objective, audience and channels. Nothing is saved.
+- *Generate more ideas* sends the titles already shown as `avoid`, so a new set does not repeat them, and the campaign context is unchanged.
+- The API still accepts `own_topic` (empty is rejected with 422, a real topic becomes one structured idea), but the Create page no longer shows a second input: the note box above is where the user writes. Picking an idea adds it to the website note, where it can be described further, and picking another replaces it.
+- *Change idea* reopens the list with the current idea highlighted. Only **Continue** unlocks the next step. The chosen idea and campaign fields are stored in `preferences.idea`, `objective`, `audience` and `product`, and they drive the content writer.
+
+**Step 5A – written content first.** A post made from an idea runs with `preferences.stage_images=true`. No image is generated at that stage. Each channel has Main caption, Headline, Description, Hashtags and Call to action, kept within that platform's limits. All of them can be edited, regenerated (`/regenerate-content`) or revised with AI (`/edit-content`). Unsaved edits survive tab switches. `POST /{id}/approve-content` sets `content_approved`. Any later change to the content clears it again.
+
+**Step 5B – image creative (after approval).** Creative types: ad, illustration, infographic, carousel, upload, no image. `POST /{id}/creative-direction` writes an editable visual direction from the approved text. `POST /{id}/regenerate-image` accepts `creative_type` and `direction`, and uses the platform aspect ratio and the existing provider registry (OpenAI and Gemini only). `POST /{id}/remove-image` is "No image". Uploads are validated by type and size, then previewed.
+- Publishing is blocked (409) until the content is approved. Instagram also needs an image or a video.
+- Carousel: one design system (`CarouselPlan`), several slides, with preview and navigation in the UI. **Only the cover slide is posted by this version**, and the UI and warnings say so.
+- The description is the picture description (LinkedIn alt text) and guides the image. It is not appended to the caption. The AI-written description is shared across channels, and per-channel edits are kept.
+
+**Step 5C – video.** The existing optional video feature is reused. The task text for it was cut off, so no separate video workflow was added.
+
+**Create page layout.** The form and the preview are two panes of the same height that scroll on their own, in the same way (the page itself does not scroll on wide screens; on narrow screens it is one column). The image card keeps AI-made types, the user's own image, ad-creative details (offer) and size/model settings in separate groups, and shows only the settings of the chosen type. The bottom action bar holds the review option, "Clear form" and "Create post".

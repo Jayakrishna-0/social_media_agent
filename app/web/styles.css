@@ -609,3 +609,77 @@ input[type="time"] { font: inherit; color: var(--text); background: var(--surfac
 /* image model picker */
 .pv-model-note { color: var(--muted); font-weight: 400; line-height: 1.35; }
 .pv-model select { text-overflow: ellipsis; }
+
+/* Step 3: AI ideas */
+.ideas { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+.idea-actions { display: flex; gap: 8px; margin-top: 8px; }
+.idea-list { display: flex; flex-direction: column; gap: 10px; max-height: 560px; overflow-y: auto; padding: 2px; }
+.idea-card { text-align: left; font: inherit; color: var(--text); background: var(--surface); border: 2px solid var(--border); border-radius: 12px;
+  padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; cursor: pointer; }
+.idea-card:hover:not(:disabled) { border-color: var(--primary); }
+.idea-card.on { border-color: var(--primary); background: var(--primary-soft); }
+.idea-card:disabled { cursor: progress; opacity: .7; }
+.idea-top { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
+.idea-top strong { font-size: 15px; overflow-wrap: anywhere; }
+.idea-check { color: var(--primary); font-size: 12px; font-weight: 700; white-space: nowrap; }
+.idea-desc { font-size: 14px; overflow-wrap: anywhere; }
+.idea-meta, .idea-why { font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+.idea-meta em, .idea-why em { font-style: normal; font-weight: 600; color: var(--text); }
+.idea-format { display: inline-block; background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; padding: 1px 10px; font-size: 12px; text-transform: capitalize; }
+.idea-own { display: flex; gap: 8px; }
+.idea-own input { flex: 1; min-width: 0; }
+.idea-footer { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.idea-confirmed { display: flex; justify-content: space-between; align-items: center; gap: 12px; border: 2px solid var(--primary); background: var(--primary-soft);
+  border-radius: 12px; padding: 12px 14px; }
+.idea-confirmed > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.idea-confirmed span { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+
+/* Step 5: written content approval, creative types, carousel */
+.pv-stepbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; border: 1px solid var(--border); background: var(--surface-2);
+  border-radius: 12px; padding: 10px 12px; }
+.pv-stepbar.done { border-color: var(--primary); background: var(--primary-soft); }
+.pv-stepbar > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pv-stepbar small, .pv-hint { color: var(--muted); font-size: 12.5px; font-weight: 400; line-height: 1.35; margin: 0; }
+.pv-chip-ok { color: var(--primary); font-weight: 700; font-size: 13px; white-space: nowrap; }
+.pv-steps { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.pv-steps .btn { width: 100%; justify-content: center; }
+.pv-types { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.pv-type { text-align: left; font: inherit; color: var(--text); background: var(--surface); border: 2px solid var(--border); border-radius: 10px; padding: 9px 11px;
+  display: flex; flex-direction: column; gap: 3px; cursor: pointer; }
+.pv-type small { color: var(--muted); font-size: 12px; line-height: 1.3; }
+.pv-type:hover:not(:disabled) { border-color: var(--primary); }
+.pv-type.on { border-color: var(--primary); background: var(--primary-soft); }
+.pv-type:disabled { opacity: .6; cursor: not-allowed; }
+.pv-carousel { display: flex; flex-direction: column; gap: 8px; }
+.pv-carousel-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.pv-thumb[aria-current="true"] { border-color: var(--primary); }
+@media (max-width: 480px) {
+  .idea-own, .idea-confirmed, .pv-stepbar { flex-direction: column; align-items: stretch; }
+}
+
+/* ---- Create page: two panes that scroll the same way, grouped sections, one action bar ---- */
+.group-label { font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); margin: 16px 0 8px; }
+.group-label:first-of-type { margin-top: 0; }
+.image-section { margin-top: 18px; padding-top: 4px; border-top: 1px dashed var(--border); }
+.image-section .subpanel { margin-top: 8px; }
+.hero-compact { margin-bottom: 4px; }
+.hero-compact h1 { font-size: 26px; }
+.idea-list { max-height: none; overflow: visible; }
+.idea-card { padding: 12px 14px; }
+.ideas { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
+.action-bar { position: sticky; bottom: 0; z-index: 5; display: flex; flex-direction: column; gap: 10px; padding: 14px 0 4px;
+  background: var(--bg); box-shadow: 0 -10px 12px -8px var(--bg); margin-bottom: -2px; }
+.action-bar .review-check { box-shadow: var(--shadow); }
+.action-buttons { display: flex; justify-content: flex-end; gap: 10px; }
+.action-buttons .btn-lg { flex: 1; max-width: 320px; justify-content: center; }
+.create-pane, .result { scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+@media (min-width: 981px) {
+  .page:has(#view-create:not([hidden])) { padding-bottom: 20px; }
+  .create-grid { height: calc(100vh - 62px - 48px); align-items: stretch; }
+  .create-pane, .result { min-height: 0; height: 100%; overflow-y: auto; overscroll-behavior: contain; padding: 2px 8px 0 2px; }
+  .result { position: static; max-height: none; }
+}
+@media (max-width: 980px) {
+  .action-buttons { flex-direction: column-reverse; }
+  .action-buttons .btn-lg { max-width: none; }
+}

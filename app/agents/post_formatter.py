@@ -172,7 +172,9 @@ class PostFormatterAgent(SocialAgent):
             for w in (note, img_warning):
                 if w:
                     result.warnings.append(f"instagram: {w}" if not w.startswith("instagram") else w)
-            if not image_path and not video_path:
+            if not image_path and not video_path and data.preferences.stage_images:
+                result.warnings.append("instagram: needs an image or video before it can be posted; create one in the next step")
+            if not image_path and not video_path and not data.preferences.stage_images:
                 # Instagram has no text-only posts, so allow_post_without_image cannot apply here.
                 result.rejected[Platform.INSTAGRAM.value] = "Instagram posts need an image or a video (neither was made or uploaded)"
             elif not body.strip():

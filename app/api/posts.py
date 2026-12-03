@@ -26,6 +26,7 @@ from app.storage.history_manager import ExecutionNotFoundError, new_execution_id
 from app.utils.duplicate_checker import normalize_topic_key
 from app.tools.website_tools import fetch_website, find_url, locate_website
 from app.utils.aspects import DEFAULT_FORMAT, PLATFORM_IMAGE_CONFIG, UnknownImageFormatError, resolve_format
+from app.agents.idea_suggester import IdeaRequest
 from app.utils.image_models import REMOVED_PROVIDERS, ImageChoiceError, normalize_selection
 from app.utils.logger import get_logger
 from app.utils.media_handler import InvalidImageError, save_image_bytes
@@ -253,6 +254,9 @@ class ImageModelChoice(BaseModel):
 class ImageRegeneration(Suggestion, ImageModelChoice):
     # {"instagram": "story"}: make the picture in another format (see GET /api/posts/image-formats)
     formats: dict[str, str] = Field(default_factory=dict)
+    # Step 5B: what to make (ad creative, illustration, infographic or carousel) and the user's visual direction
+    creative_type: Optional[Literal["ad", "illustration", "infographic", "carousel"]] = None
+    direction: Optional[str] = Field(default=None, max_length=1200)
 
     @field_validator("formats")
     @classmethod
@@ -279,6 +283,7 @@ class ContentEdit(BaseModel):
     hashtags: list[str] = Field(default_factory=list, max_length=30)
     title: Optional[str] = Field(default=None, max_length=200)
     call_to_action: Optional[str] = Field(default=None, max_length=200)
+    description: Optional[str] = Field(default=None, max_length=400)
 
 
 @router.get("/image-formats")
@@ -291,6 +296,42 @@ async def image_formats(container: AppContainer = Depends(get_container)):
         "edit_supported": bool(provider is not None and provider.supports_edit),
         "generate_supported": provider is not None,
     }
+
+
+class IdeasRequest(BaseModel):
+    """Step 3: the campaign context the ideas are based on (the saved brand profile is added by the server)."""
+
+    platforms: list[Platform] = Field(min_length=1, max_length=4)
+    product: Optional[str] = Field(default=None, max_length=300)
+    objective: Optional[str] = Field(default=None, max_length=300)
+    audience: Optional[str] = Field(default=None, max_length=200)
+    notes: Optional[str] = Field(default=None, max_length=1000)
+    website: Optional[str] = Field(default=None, max_length=500)  # the product's link or name: read first
+    text: Optional[str] = Field(default=None, max_length=6000)  # the user's own notes: read first
+    tone: str = Field(default="professional", max_length=40)
+    language: str = Field(default="English", max_length=40)
+    avoid: list[str] = Field(default_factory=list, max_length=60)  # titles already suggested
+    own_topic: Optional[str] = Field(default=None, max_length=300)  # the user's own topic, made into one idea
+    count: int = Field(default=4, ge=3, le=5)
+
+    @field_validator("own_topic")
+    @classmethod
+    def _own_topic_not_empty(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None and not value.strip():
+            raise ValueError("Enter your topic or campaign idea")
+        return value.strip() if value else value
+
+    @field_validator("avoid")
+    @classmethod
+    def _short_titles(cls, value: list[str]) -> list[str]:
+        return [v.strip()[:200] for v in value if v and v.strip()]
+
+
+@router.post("/ideas", dependencies=[Depends(rate_limit)])
+async def suggest_ideas(body: IdeasRequest, container: AppContainer = Depends(get_container)):
+    """Step 3: 3 to 5 different post ideas (or the user's own topic as one structured idea). Nothing is posted or saved."""
+    ideas = await container.orchestrator.suggest_ideas(IdeaRequest(**body.model_dump()))
+    return {"ideas": [i.model_dump() for i in ideas]}
 
 
 @router.get("/image-providers")
@@ -321,7 +362,9 @@ async def regenerate_post_image(
     execution_id: str, body: ImageRegeneration = ImageRegeneration(), container: AppContainer = Depends(get_container)
 ):
     """Design a new picture in every platform's format, following the user's suggestion. The text is kept."""
-    return await container.orchestrator.regenerate_image(execution_id, body.suggestion, body.formats, body.provider, body.model)
+    return await container.orchestrator.regenerate_image(
+        execution_id, body.suggestion, body.formats, body.provider, body.model, body.creative_type, body.direction
+    )
 
 
 @router.post("/{execution_id}/edit-image", response_model=ExecutionRecord, dependencies=[Depends(rate_limit)])
@@ -331,6 +374,28 @@ async def edit_post_image(execution_id: str, body: ImageInstruction, container: 
     501 (with the reason) when the chosen image model cannot edit; the picture is never redrawn instead.
     """
     return await container.orchestrator.edit_image(execution_id, body.instruction, body.provider, body.model)
+
+
+class DirectionRequest(BaseModel):
+    creative_type: Literal["ad", "illustration", "infographic", "carousel"]
+
+
+@router.post("/{execution_id}/approve-content", response_model=ExecutionRecord)
+async def approve_post_content(execution_id: str, container: AppContainer = Depends(get_container)):
+    """Step 5A: the user approved the written content; the image is made from it next."""
+    return await container.orchestrator.approve_content(execution_id)
+
+
+@router.post("/{execution_id}/creative-direction", dependencies=[Depends(rate_limit)])
+async def suggest_creative_direction(execution_id: str, body: DirectionRequest, container: AppContainer = Depends(get_container)):
+    """Step 5B: an editable visual direction for the chosen creative type, written from the post."""
+    return {"direction": await container.orchestrator.suggest_direction(execution_id, body.creative_type)}
+
+
+@router.post("/{execution_id}/remove-image", response_model=ExecutionRecord)
+async def remove_post_image(execution_id: str, container: AppContainer = Depends(get_container)):
+    """"No image": the post goes out without a picture. Earlier pictures stay in the image versions."""
+    return await container.orchestrator.remove_image(execution_id)
 
 
 @router.post("/{execution_id}/edit-content", response_model=ExecutionRecord, dependencies=[Depends(rate_limit)])
@@ -343,7 +408,7 @@ async def edit_post_content(execution_id: str, body: Instruction, container: App
 async def save_post_content(execution_id: str, body: ContentEdit, container: AppContainer = Depends(get_container)):
     """Save the user's own edit of one platform's post: caption, hashtags, title and call to action."""
     return await container.orchestrator.save_content(
-        execution_id, body.platform, body.caption, body.hashtags, body.title, body.call_to_action
+        execution_id, body.platform, body.caption, body.hashtags, body.title, body.call_to_action, body.description
     )
 
 

@@ -62,6 +62,8 @@ from app.tools.formatter_tools import PLATFORM_RULES, compose, normalize_whitesp
 from app.integrations.base_connector import UnsupportedOperationError
 from app.tools.caption_tools import normalize_hashtags
 from app.tools.image_tools import ImageEditUnsupported
+from app.agents.idea_suggester import IdeaRequest, IdeaSuggesterAgent
+from app.schemas.idea_schema import ContentIdea
 from app.utils.image_models import ImageChoiceError, normalize_selection
 from app.utils.aspects import UnknownImageFormatError, normalize_formats, normalize_platform, sizes_for
 from app.utils.file_handler import UnsafePathError, safe_join
@@ -71,6 +73,10 @@ from app.utils.retry_handler import PermanentError, retry_async
 from app.utils.token_usage import Usage, UsageTracker, usage_tracker_var
 
 log = get_logger(__name__)
+
+
+# Step 5B creative types that the image model draws (Upload and No image have their own actions)
+CREATIVE_STYLES = {"ad": "poster", "illustration": "illustration", "infographic": "infographic", "carousel": "carousel"}
 
 
 class DuplicateContentError(PermanentError):
@@ -117,9 +123,11 @@ class OrchestratorAgent(SocialAgent):
         poster: PosterAgent,
         video_generator: Optional[VideoGeneratorAgent] = None,
         brands: Optional[BrandStore] = None,
+        idea_suggester: Optional[IdeaSuggesterAgent] = None,
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
+        self.idea_suggester = idea_suggester
         self.brands = brands  # the user's saved brand profile is used in every post when present
         self.history = history
         self.topics = topics
@@ -327,6 +335,12 @@ class OrchestratorAgent(SocialAgent):
         self, record: ExecutionRecord, topic: str, trigger: WorkflowTrigger, page: Optional[WebsiteContent] = None,
         brand: Optional[BrandProfile] = None,
     ) -> TopicSelection:
+        idea = trigger.request.preferences.idea
+        if idea is not None:  # the user chose this idea (Step 3): its angle is the post's angle, nothing is re-chosen
+            angle = (idea.angle or idea.title).strip()
+            record.content_angle = angle
+            record.angle_reserved_at = utcnow()
+            return TopicSelection(angle=angle, rationale=idea.why_it_works, search_query=f"{topic} {angle}")
         blocked: list[str] = []
         user_material = page.digest(1200) if page else trigger.request.script or trigger.request.text
         if brand is not None:
@@ -473,6 +487,7 @@ class OrchestratorAgent(SocialAgent):
                 selection=(req.preferences.image_provider, req.preferences.image_model),
             )
             record.image_provider, record.image_model = image.provider, image.model
+            record.image_slides = list(image.slides)
             record.image_status = image.status
             record.image_path = image.path
             record.image_variants = image.variants
@@ -508,6 +523,7 @@ class OrchestratorAgent(SocialAgent):
             record.instagram_caption = captions.instagram_caption or None
             record.twitter_text = captions.twitter_text or None
             record.hashtags = captions.hashtags
+            record.content_description = captions.description or None
 
         group_ids = await self._resolve_group_ids(trigger)
         record.whatsapp_group_ids = group_ids
@@ -705,6 +721,7 @@ class OrchestratorAgent(SocialAgent):
             id=OrchestratorAgent._new_id(), label=label, status=r.image_status or ImageStatus.SKIPPED, path=r.image_path,
             variants=dict(r.image_variants), formats=dict(r.preferences.image_formats), concept=r.image_concept,
             alt_text=payload.image_alt_text if payload else None, provider=r.image_provider, model=r.image_model,
+            slides=list(r.image_slides),
         )
 
     @staticmethod
@@ -715,6 +732,7 @@ class OrchestratorAgent(SocialAgent):
             id=OrchestratorAgent._new_id(), label=label, headline=r.content_headline, body=r.generated_content,
             caption=r.caption, whatsapp_message=r.whatsapp_message, instagram_caption=r.instagram_caption,
             twitter_text=r.twitter_text, hashtags=list(r.hashtags), texts=texts,
+            description=r.content_description, descriptions=dict(r.content_descriptions),
         )
 
     @staticmethod
@@ -736,6 +754,7 @@ class OrchestratorAgent(SocialAgent):
         r.image_version_id = version.id
 
     def _record_content(self, r: ExecutionRecord, label: str) -> None:
+        r.content_approved = False  # the text changed: it has to be approved again
         version = self._content_version(r, label)
         r.content_versions = self._keep([*r.content_versions, version])
         r.content_version_id = version.id
@@ -771,9 +790,9 @@ class OrchestratorAgent(SocialAgent):
 
     async def save_content(
         self, execution_id: str, platform: Platform, caption: str, hashtags: list[str],
-        title: Optional[str] = None, call_to_action: Optional[str] = None,
+        title: Optional[str] = None, call_to_action: Optional[str] = None, description: Optional[str] = None,
     ) -> ExecutionRecord:
-        """The user's own edit of one platform's post: title, caption, hashtags and call to action."""
+        """The user's own edit of one platform's post: title, caption, description, hashtags and call to action."""
         body = normalize_whitespace(caption or "")
         if not body:
             raise ApprovalError("The caption cannot be empty")
@@ -795,6 +814,11 @@ class OrchestratorAgent(SocialAgent):
                     r.content_headline = title.strip()[:200]
                 if cta:
                     r.preferences = r.preferences.model_copy(update={"call_to_action": cta[:200]})
+                if description is not None:
+                    desc = " ".join(description.split())[:400]
+                    r.content_descriptions = {**r.content_descriptions, platform.value: desc}
+                    if platform == Platform.LINKEDIN and desc:
+                        r.pending_payloads.linkedin.image_alt_text = desc  # the picture's description on LinkedIn
                 self._record_content(r, f"Edited by you ({platform.value})")
 
             return await self._apply_revision(execution_id, "formatting", tracker, change)
@@ -876,6 +900,7 @@ class OrchestratorAgent(SocialAgent):
                 r.instagram_caption = captions.instagram_caption or None
                 r.twitter_text = captions.twitter_text or None
                 r.hashtags = captions.hashtags
+                r.content_description, r.content_descriptions = captions.description or None, {}
                 r.pending_payloads = payloads
                 self._record_content(r, "Edited with AI" if edit else "Regenerated")
 
@@ -900,6 +925,8 @@ class OrchestratorAgent(SocialAgent):
                     payload = getattr(r.pending_payloads, platform, None)
                     if payload is not None:
                         payload.text = text
+                r.content_description, r.content_descriptions = version.description, dict(version.descriptions)
+                r.content_approved = False
                 r.content_version_id = version.id
 
             return await self._apply_revision(execution_id, "formatting", tracker, change)
@@ -924,6 +951,7 @@ class OrchestratorAgent(SocialAgent):
     async def regenerate_image(
         self, execution_id: str, suggestion: Optional[str] = None, formats: Optional[dict[str, str]] = None,
         provider: Optional[str] = None, model: Optional[str] = None,
+        creative_type: Optional[str] = None, direction: Optional[str] = None,
     ) -> ExecutionRecord:
         """Design a new picture (a new idea) in every platform's format, following the user's suggestion.
 
@@ -931,9 +959,14 @@ class OrchestratorAgent(SocialAgent):
         The text stays as it is; the earlier picture stays in the post's picture versions.
         """
         suggestion = (suggestion or "").strip()[:1000]
+        direction = " ".join((direction or "").split())[:1200] or None
+        if creative_type is not None and creative_type not in CREATIVE_STYLES:
+            raise ApprovalError("Choose Ad creative, Illustration, Infographic or Carousel (use Upload or No image for those)")
         async with self._revision(execution_id) as (record, tracker):
+            self._require_approved_text(record)
             req = record.request_snapshot or {}
             prefs = record.preferences
+            style = CREATIVE_STYLES[creative_type] if creative_type else prefs.image_style
             try:
                 chosen = normalize_formats({**prefs.image_formats, **{normalize_platform(k): v for k, v in (formats or {}).items()}})
             except UnknownImageFormatError as exc:
@@ -955,7 +988,8 @@ class OrchestratorAgent(SocialAgent):
                     angle=record.content_angle or record.original_topic or "",
                     content=record.generated_content or "",
                     image_mode=ImageMode.GENERATE,  # a new picture, even if the user uploaded one before
-                    image_style=prefs.image_style,
+                    image_style=style,
+                    direction=direction or (prefs.creative_direction if not creative_type else None),
                     user_request=wanted or None,
                     headline=record.content_headline,
                     promotional=prefs.post_style == "promotional",
@@ -969,7 +1003,10 @@ class OrchestratorAgent(SocialAgent):
             )
             if image.status != ImageStatus.GENERATED:
                 raise ApprovalError(image.error or "The picture could not be made. Your current picture is unchanged.")
-            return await self._swap_image(execution_id, tracker, image, "Regenerated", chosen, choice=choice)
+            label = {"poster": "Ad creative", "illustration": "Illustration", "infographic": "Infographic", "carousel": "Carousel"}[style] \
+                if creative_type else "Regenerated"
+            extra = {"image_style": style, "creative_direction": direction} if creative_type else None
+            return await self._swap_image(execution_id, tracker, image, label, chosen, choice=choice, extra_prefs=extra)
 
     async def edit_image(
         self, execution_id: str, instruction: str, provider: Optional[str] = None, model: Optional[str] = None
@@ -985,7 +1022,10 @@ class OrchestratorAgent(SocialAgent):
             sources = {size: record.image_variants.get(platform) or record.image_path for platform, size in sizes.items()}
             choice = self._image_choice(record, provider, model)
             try:
-                image = await self.image_generator.edit(sources, instruction, sizes, selection=choice)
+                if len(record.image_slides) > 1:  # a carousel: every slide gets the change, so they stay one family
+                    image = await self.image_generator.edit_carousel(record.image_slides, instruction, sizes, selection=choice)
+                else:
+                    image = await self.image_generator.edit(sources, instruction, sizes, selection=choice)
             except ImageEditUnsupported as exc:
                 raise UnsupportedOperationError(str(exc)) from exc
             except ImageChoiceError as exc:
@@ -1012,17 +1052,18 @@ class OrchestratorAgent(SocialAgent):
             if version is None:
                 raise ApprovalError("That earlier picture is no longer available")
             image = ImageResult(status=version.status, path=version.path, variants=dict(version.variants),
-                                alt_text=version.alt_text, concept=version.concept, provider=version.provider, model=version.model)
+                                alt_text=version.alt_text, concept=version.concept, provider=version.provider, model=version.model,
+                                slides=list(version.slides))
             return await self._swap_image(execution_id, tracker, image, version.label, version.formats, restoring=version.id)
 
     async def _swap_image(
         self, execution_id: str, tracker: UsageTracker, image: ImageResult, label: str,
         formats: Optional[dict[str, str]] = None, restoring: Optional[str] = None,
-        choice: Optional[tuple[Optional[str], Optional[str]]] = None,
+        choice: Optional[tuple[Optional[str], Optional[str]]] = None, extra_prefs: Optional[dict] = None,
     ) -> ExecutionRecord:
         def change(r: ExecutionRecord) -> None:
             self._baseline(r)
-            update: dict = {}
+            update: dict = dict(extra_prefs or {})
             if formats is not None:
                 update["image_formats"] = dict(formats)
             if choice is not None:  # saved only now, after it worked: a failed try never changes the post's image model
@@ -1030,6 +1071,7 @@ class OrchestratorAgent(SocialAgent):
             if update:
                 r.preferences = r.preferences.model_copy(update=update)
             r.image_provider, r.image_model = image.provider, image.model
+            r.image_slides = list(image.slides)
             r.image_status, r.image_path, r.image_variants = image.status, image.path, image.variants
             r.image_concept = image.concept
             for platform in r.platforms:
@@ -1039,7 +1081,7 @@ class OrchestratorAgent(SocialAgent):
                 path, warning = self.post_formatter.prepare_image(image, platform)
                 payload.image_path = path
                 if platform == Platform.LINKEDIN:
-                    payload.image_alt_text = image.alt_text
+                    payload.image_alt_text = r.content_descriptions.get("linkedin") or image.alt_text
                 if warning:
                     r.warnings.append(warning)
             r.warnings.extend(image.warnings)  # e.g. a word on the new picture may be misspelled
@@ -1050,6 +1092,60 @@ class OrchestratorAgent(SocialAgent):
 
         return await self._apply_revision(execution_id, "image", tracker, change)
 
+    @staticmethod
+    def _require_approved_text(record: ExecutionRecord) -> None:
+        if record.preferences.stage_images and not record.content_approved:
+            raise ApprovalError("Approve the written content first; the picture is made from the approved text")
+
+    async def approve_content(self, execution_id: str) -> ExecutionRecord:
+        """Step 5A to 5B: the user approved the written content, so the image can now be created from it."""
+        if execution_id in self._revising:
+            raise ApprovalError("This post is being changed right now; approve the text when that finishes")
+
+        def apply(record: ExecutionRecord) -> None:
+            if record.status != ExecutionStatus.AWAITING_APPROVAL or record.pending_payloads is None:
+                raise ApprovalError(f"This post is {record.status.value.lower().replace('_', ' ')}, not waiting for approval")
+            record.content_approved = True
+
+        return await self.history.update(execution_id, apply)
+
+    async def suggest_direction(self, execution_id: str, creative_type: str) -> str:
+        """An editable visual direction for the chosen creative type, written from the post as it is now."""
+        if creative_type not in CREATIVE_STYLES:
+            raise ApprovalError("Choose Ad creative, Illustration, Infographic or Carousel")
+        record = await self.history.require(execution_id)
+        if record.status != ExecutionStatus.AWAITING_APPROVAL:
+            raise ApprovalError("This post is not waiting for approval")
+        page, brand = None, await self._brand()
+        return await self.image_generator.suggest_direction(
+            creative_type, record.original_topic or "", record.content_headline, record.generated_content or "",
+            record.content_descriptions.get("linkedin") or record.content_description,
+            page.name if page else (brand.name if brand else None), tuple(p.value for p in record.platforms),
+        )
+
+    async def remove_image(self, execution_id: str) -> ExecutionRecord:
+        """"No image": post without a picture. The earlier pictures stay in the image versions."""
+        async with self._revision(execution_id) as (record, tracker):
+            if Platform.INSTAGRAM in record.platforms and not record.video_path:
+                raise ApprovalError("Instagram posts need an image or a video; remove Instagram or upload an image")
+            image = ImageResult(status=ImageStatus.SKIPPED)
+            return await self._swap_image(execution_id, tracker, image, "No image")
+
+    async def suggest_ideas(self, req: IdeaRequest) -> list[ContentIdea]:
+        """Step 3: ideas for the user's brand, campaign and channels (or the user's own topic made into one idea)."""
+        if self.idea_suggester is None:
+            raise WorkflowError("Idea suggestions are not available on this server")
+        brand = await self._brand()
+        if brand is not None and not req.brand:
+            req = req.model_copy(update={"brand": brand_brief(brand)})
+        if req.website:  # understand the product first: read its website
+            url = find_url(req.website) or await locate_website(req.website, self.web_search.provider)
+            page = await retry_async(lambda: fetch_website(url), self.policy, label="website fetch")
+            req = req.model_copy(update={"context": page.digest(3500), "product": req.product or page.name})
+        elif req.text and req.text.strip():
+            req = req.model_copy(update={"context": req.text.strip()[:3500]})
+        return await self.idea_suggester.run(req)
+
     async def publish_approved(self, execution_id: str) -> ExecutionRecord:
         """Publish a post the user approved, exactly as it was shown to them."""
 
@@ -1059,6 +1155,12 @@ class OrchestratorAgent(SocialAgent):
         def claim(record: ExecutionRecord) -> None:  # atomic: a double click cannot publish twice
             if record.status != ExecutionStatus.AWAITING_APPROVAL or record.pending_payloads is None:
                 raise ApprovalError(f"This post is {record.status.value.lower().replace('_', ' ')}, not waiting for approval")
+            if record.preferences.stage_images:  # the text-first flow: nothing goes out before the steps are done
+                if not record.content_approved:
+                    raise ApprovalError("Approve the written content first")
+                ig = record.pending_payloads.instagram
+                if ig is not None and not ig.image_path and not ig.video_path:
+                    raise ApprovalError("Instagram needs an image or a video: create or upload one first")
             record.status = ExecutionStatus.RUNNING
 
         record = await self.history.update(execution_id, claim)

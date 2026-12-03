@@ -49,6 +49,7 @@ from app.schemas.post_schema import ExecutionRecord, WorkflowTrigger
 from app.storage.brand_store import BrandStore
 from app.storage.history_manager import HistoryManager, TopicStore
 from app.storage.json_storage import JsonStorage
+from app.agents.idea_suggester import IdeaSuggesterAgent
 from app.tools.image_tools import ImageProvider, build_image_provider
 from app.tools.poster_tools import PublishingService
 from app.tools.web_search_tools import SearchProvider, build_search_provider
@@ -199,6 +200,7 @@ def build_container(
         video_generator=(VideoGeneratorAgent(settings, script_writer=VideoScriptWriterAgent(settings, **common))
                          if video_generator is _UNSET else video_generator),
         brands=brands,
+        idea_suggester=IdeaSuggesterAgent(settings, **common),
     )
     scheduler = SchedulerService(settings)
     schedules = ScheduleManager(settings, storage, history, scheduler, group_manager)
