@@ -1,0 +1,641 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Social Post Studio</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='32' y2='32' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0' stop-color='%236d28d9'/%3E%3Cstop offset='1' stop-color='%23db2777'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8' fill='url%28%23g%29'/%3E%3Cpath d='M21.5 9.5h-8a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7h-8' fill='none' stroke='white' stroke-width='3.2' stroke-linecap='round'/%3E%3Ccircle cx='24' cy='9.5' r='2' fill='%23fde68a'/%3E%3C/svg%3E">
+  <script src="/static/app.js" defer></script>
+</head>
+<body class="logged-out">
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#create" aria-label="Social Post Studio home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg class="logo" viewBox="0 0 32 32" width="30" height="30" aria-hidden="true"><defs><linearGradient id="logo-grad-top" x1="0" y1="0" x2="32" y2="32" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#6d28d9"/><stop offset="1" stop-color="#db2777"/></linearGradient></defs><rect width="32" height="32" rx="8" fill="url(#logo-grad-top)"/><path d="M21.5 9.5h-8a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7h-8" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round"/><circle cx="24" cy="9.5" r="2" fill="#fde68a"/></svg>
+        </span>
+        <span>Social Post Studio</span>
+      </a>
+      <nav class="nav" aria-label="Main">
+        <a href="#feed" data-nav="feed">Feed <span class="nav-count" id="feed-count" hidden></span></a>
+        <a href="#queue" data-nav="queue">Queue</a>
+        <a href="#create" data-nav="create">Create</a>
+        <a href="#posts" data-nav="posts">Posts</a>
+        <a href="#schedules" data-nav="schedules">Schedules</a>
+        <a href="#brand" data-nav="brand">Brand</a>
+        <a href="#connections" data-nav="connections">Connections</a>
+      </nav>
+      <div class="account" id="account" hidden>
+        <span class="account-email" id="account-email"></span>
+        <button class="btn btn-ghost btn-sm" id="logout-button" type="button">Log out</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="page" id="main">
+    <!-- FEED: posts the agent made, waiting for Keep / Skip --------------------------->
+    <section class="view" id="view-feed" hidden>
+      <div class="hero hero-row">
+        <div><h1>Your feed</h1><p>Fresh posts from your agent. Keep the ones you like and they go out at their time. Skip the rest.</p></div>
+        <button class="btn btn-primary btn-sm" id="feed-make" type="button">Make posts now</button>
+      </div>
+      <div id="feed-status"></div>
+      <div id="feed-list" class="feed-grid"></div>
+    </section>
+
+    <!-- QUEUE: what goes out and when ------------------------------------------------>
+    <section class="view" id="view-queue" hidden>
+      <div class="hero hero-row">
+        <div><h1>Queue</h1><p>Everything that goes out in the next 7 days: posts you kept and your repeating schedules.</p></div>
+        <button class="btn btn-ghost btn-sm" id="queue-refresh" type="button">Refresh</button>
+      </div>
+      <div id="queue-list"></div>
+    </section>
+
+    <!-- BRAND: one-time setup + the posting agent ------------------------------------->
+    <section class="view" id="view-brand" hidden>
+      <div class="hero">
+        <h1 id="brand-title">Your brand</h1>
+        <p>Paste your website once. We learn what you sell, who it's for and how you sound, and every post uses it.</p>
+      </div>
+      <div class="card brand-analyze">
+        <label class="field"><span>Your website</span>
+          <div class="input-row">
+            <input type="text" id="brand-website" placeholder="https://yourbrand.com" maxlength="500" autocomplete="url">
+            <button class="btn btn-primary" type="button" id="brand-analyze">Read my website</button>
+          </div>
+          <small id="brand-analyze-hint">Takes about half a minute. You can edit everything before saving.</small>
+        </label>
+        <div class="form-error" id="brand-analyze-error" role="alert" hidden></div>
+      </div>
+
+      <form id="brand-form" class="brand-grid" novalidate hidden>
+        <div class="card stack">
+          <div class="card-head"><span class="step-no">1</span><h2>Brand profile</h2></div>
+          <div class="row-2">
+            <label class="field"><span>Brand name</span><input type="text" id="bf-name" maxlength="120" required></label>
+            <label class="field"><span>Website</span><input type="text" id="bf-website" maxlength="500"></label>
+          </div>
+          <label class="field"><span>What you sell</span>
+            <textarea id="bf-product" maxlength="600" rows="2"></textarea></label>
+          <label class="field"><span>Who it's for</span><input type="text" id="bf-audience" maxlength="400"></label>
+          <label class="field"><span>How you sound</span><input type="text" id="bf-voice" maxlength="300" placeholder="e.g. friendly, plain-spoken, a little playful"></label>
+          <label class="field"><span>Facts posts may use <em>(one per line)</em></span>
+            <textarea id="bf-facts" rows="4"></textarea>
+            <small>Posts only claim what's listed here, so nothing about your product is made up.</small></label>
+          <label class="field"><span>Themes to post about <em>(one per line)</em></span>
+            <textarea id="bf-pillars" rows="4"></textarea>
+            <small>The agent takes turns through these, so your feed never repeats itself.</small></label>
+          <label class="field"><span>Competitors <em>(comma separated, never named in posts)</em></span>
+            <input type="text" id="bf-competitors"></label>
+          <label class="field"><span>Never say <em>(optional)</em></span>
+            <input type="text" id="bf-avoid" maxlength="600" placeholder="e.g. no discounts, no medical claims"></label>
+          <label class="check"><input type="checkbox" id="bf-use"> Write every post as this brand (Create page and schedules too)</label>
+        </div>
+
+        <div class="card stack">
+          <div class="card-head"><span class="step-no">2</span><h2>Posting agent</h2></div>
+          <label class="switch-row"><input type="checkbox" id="ag-enabled">
+            <span><strong>Make posts for me every day</strong><small>Each evening the agent makes tomorrow's posts and puts them in your feed.</small></span></label>
+          <label class="switch-row"><input type="checkbox" id="ag-auto">
+            <span><strong>Post without asking me</strong><small>Skips the feed: posts go straight into the queue.</small></span></label>
+          <div class="row-2">
+            <label class="field"><span>Posts per day</span>
+              <select id="ag-count"><option value="1">1</option><option value="2">2</option><option value="3">3</option></select></label>
+            <label class="field"><span>Make tomorrow's posts at</span><input type="time" id="ag-generate" value="20:00"></label>
+          </div>
+          <div class="field"><span class="field-label">Posting times</span>
+            <div class="time-row" id="ag-times">
+              <input type="time" value="10:00" aria-label="Posting time 1">
+              <input type="time" value="13:00" aria-label="Posting time 2">
+              <input type="time" value="18:00" aria-label="Posting time 3">
+            </div></div>
+          <div class="field"><span class="field-label">Post to</span>
+            <div class="chip-row" id="ag-platforms">
+              <label class="chip"><input type="checkbox" value="linkedin"> LinkedIn</label>
+              <label class="chip"><input type="checkbox" value="instagram"> Instagram</label>
+              <label class="chip"><input type="checkbox" value="twitter"> X (Twitter)</label>
+              <label class="chip"><input type="checkbox" value="whatsapp"> WhatsApp groups</label>
+            </div>
+            <small class="hint hint-tight">Instagram posts always need an image.</small></div>
+          <label class="field"><span>Images</span>
+            <select id="ag-image"><option value="auto">Design an image for each post</option><option value="none">Text only</option></select></label>
+          <p class="hint" id="ag-tz"></p>
+        </div>
+
+        <div class="brand-save">
+          <div class="form-error" id="brand-error" role="alert" hidden></div>
+          <button class="btn btn-primary btn-lg" type="submit" id="brand-save">Save brand</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- CREATE ------------------------------------------------------------------------>
+    <section class="view" id="view-create" hidden>
+      <div class="hero">
+        <h1>Create a post</h1>
+        <p>Tell us what to post about. We research it, write it, design a poster and publish it to the platforms you pick.</p>
+      </div>
+
+      <div class="create-grid">
+        <form id="create-form" class="stack" novalidate>
+          <!-- 1. Source -->
+          <div class="card">
+            <div class="card-head"><span class="step-no">1</span><h2>What should the post be about?</h2></div>
+            <div class="dropdown" id="source-dropdown">
+              <button type="button" class="dropdown-toggle" id="source-toggle" aria-haspopup="listbox" aria-expanded="false" aria-controls="source-menu">
+                <span class="option-icon" aria-hidden="true" id="source-icon">#</span>
+                <span class="option-text"><strong id="source-title">Topic</strong><small id="source-desc">A subject to research and write about</small></span>
+                <span class="chevron" aria-hidden="true"></span>
+              </button>
+              <ul class="dropdown-menu" id="source-menu" role="listbox" aria-label="Post source" tabindex="-1" hidden>
+                <li role="option" tabindex="-1" data-source="topic" aria-selected="true">
+                  <span class="option-icon" aria-hidden="true">#</span>
+                  <span class="option-text"><strong>Topic</strong><small>A subject to research and write about</small></span>
+                </li>
+                <li role="option" tabindex="-1" data-source="website" aria-selected="false">
+                  <span class="option-icon" aria-hidden="true">🔗</span>
+                  <span class="option-text"><strong>Website</strong><small>A link or site name to post about</small></span>
+                </li>
+                <li role="option" tabindex="-1" data-source="text" aria-selected="false">
+                  <span class="option-icon" aria-hidden="true">¶</span>
+                  <span class="option-text"><strong>My text</strong><small>Notes or an article to turn into a post</small></span>
+                </li>
+                <li role="option" tabindex="-1" data-source="script" aria-selected="false">
+                  <span class="option-icon" aria-hidden="true">✎</span>
+                  <span class="option-text"><strong>Script</strong><small>A post you have already written</small></span>
+                </li>
+              </ul>
+            </div>
+
+            <div class="source-panel" data-panel="topic">
+              <label class="field"><span>Topic</span>
+                <input name="topic" type="text" maxlength="300" placeholder="e.g. AI agents in healthcare" autocomplete="off">
+              </label>
+            </div>
+            <div class="source-panel" data-panel="website" hidden>
+              <label class="field"><span>Website</span>
+                <input name="website" type="text" maxlength="500" placeholder="https://example.com, example.com or “the Stripe website”" autocomplete="off">
+                <small>Paste a link, or just name the site and we’ll find it with web search.</small>
+              </label>
+              <label class="field"><span>Notes for the writer <em>(optional)</em></span>
+                <textarea name="website_notes" rows="3" maxlength="2000" placeholder="e.g. Give an overview for small business owners"></textarea>
+              </label>
+            </div>
+            <div class="source-panel" data-panel="text" hidden>
+              <label class="field"><span>Your text</span>
+                <textarea name="text" rows="6" maxlength="6000" placeholder="Paste notes, an announcement or an article. We’ll turn it into a post."></textarea>
+              </label>
+            </div>
+            <div class="source-panel" data-panel="script" hidden>
+              <label class="field"><span>Your script</span>
+                <textarea name="script" rows="6" maxlength="6000" placeholder="A post you have already written."></textarea>
+              </label>
+              <label class="check"><input type="checkbox" name="verbatim"> Publish my script exactly as written</label>
+            </div>
+            <label class="field offer-field"><span>Offer or deal <em>(optional)</em></span>
+              <input name="offer" type="text" maxlength="200" placeholder="e.g. 20% off this week · Free demo for new customers" autocomplete="off">
+              <small>Shown on the ad exactly as you write it. We never make up discounts or prices.</small>
+            </label>
+          </div>
+
+          <!-- 2. Platforms -->
+          <div class="card">
+            <div class="card-head"><span class="step-no">2</span><h2>Where should it go?</h2></div>
+            <div class="platforms" id="platform-picker">
+              <label class="platform" data-platform="linkedin">
+                <input type="checkbox" name="platforms" value="linkedin" checked>
+                <span class="platform-badge pf-linkedin">in</span>
+                <span class="platform-text"><strong>LinkedIn</strong><small>Professional post</small></span>
+              </label>
+              <label class="platform" data-platform="whatsapp">
+                <input type="checkbox" name="platforms" value="whatsapp">
+                <span class="platform-badge pf-whatsapp">W</span>
+                <span class="platform-text"><strong>WhatsApp</strong><small>Selected groups</small></span>
+              </label>
+              <label class="platform" data-platform="instagram">
+                <input type="checkbox" name="platforms" value="instagram">
+                <span class="platform-badge pf-instagram">IG</span>
+                <span class="platform-text"><strong>Instagram</strong><small>Needs an image</small></span>
+              </label>
+              <label class="platform" data-platform="twitter">
+                <input type="checkbox" name="platforms" value="twitter">
+                <span class="platform-badge pf-twitter">X</span>
+                <span class="platform-text"><strong>X (Twitter)</strong><small>Short post</small></span>
+              </label>
+            </div>
+            <div id="whatsapp-groups" class="subpanel" hidden>
+              <p class="subpanel-title">WhatsApp groups</p>
+              <div id="group-list" class="group-list"></div>
+            </div>
+          </div>
+
+          <!-- 3. Image -->
+          <div class="card">
+            <div class="card-head"><span class="step-no">3</span><h2>Image</h2></div>
+            <div class="choice-grid" role="radiogroup" aria-label="Image">
+              <label class="choice"><input type="radio" name="image_choice" value="poster" checked>
+                <span><strong>Ad creative</strong><small>An eye-catching ad with a bold headline and your offer</small></span></label>
+              <label class="choice"><input type="radio" name="image_choice" value="illustration">
+                <span><strong>Illustration</strong><small>A picture without text</small></span></label>
+              <label class="choice"><input type="radio" name="image_choice" value="upload">
+                <span><strong>Upload my own</strong><small>PNG, JPEG, WebP or GIF</small></span></label>
+              <label class="choice"><input type="radio" name="image_choice" value="none">
+                <span><strong>No image</strong><small>Text only</small></span></label>
+            </div>
+            <div id="upload-box" class="upload" hidden>
+              <input type="file" name="image" id="image-input" accept="image/png,image/jpeg,image/webp,image/gif">
+              <label for="image-input" class="upload-drop">
+                <img id="upload-preview" alt="" hidden>
+                <span id="upload-label">Click to choose an image</span>
+              </label>
+            </div>
+          </div>
+
+          <!-- 4. Video -->
+          <div class="card">
+            <div class="card-head"><span class="step-no">4</span><h2>Video <em class="muted">(optional)</em></h2></div>
+            <div class="choice-grid choice-grid-fit" role="radiogroup" aria-label="Video">
+              <label class="choice"><input type="radio" name="video_choice" value="none" checked>
+                <span><strong>No video</strong><small>Text and image only (OpenAI)</small></span></label>
+              <label class="choice"><input type="radio" name="video_choice" value="generate">
+                <span><strong>Generate video</strong><small>Motion graphics made by Claude Code on this PC</small></span></label>
+            </div>
+            <div id="video-box" hidden>
+              <div class="row-2">
+                <label class="field"><span>Video shape</span>
+                  <select name="video_aspect">
+                    <option value="16x9" selected>Landscape 16:9 (LinkedIn, X, YouTube)</option>
+                    <option value="1x1">Square 1:1 (feeds)</option>
+                    <option value="9x16">Vertical 9:16 (Reels, Shorts)</option>
+                  </select>
+                </label>
+                <label class="field"><span>Duration (seconds)</span>
+                  <input type="number" name="video_max_seconds" min="10" max="60" step="1" value="30" inputmode="numeric" required>
+                  <small>10 to 60 seconds. The video is at most this long.</small>
+                </label>
+              </div>
+              <label class="field"><span>Video style</span>
+                <select name="video_style">
+                  <option value="social" selected>Social clip: Claude picks the format</option>
+                  <option value="capability_drop">Capability drop (~24 s, “X can now…”)</option>
+                  <option value="use_case">Use-case story (~25 s)</option>
+                  <option value="micro_loop">Micro-loop (8 s, square, loops, no voice)</option>
+                  <option value="launch">Launch film (headline scenes)</option>
+                </select>
+              </label>
+              <label class="check"><input type="checkbox" name="video_sfx"> <span>Add sound effects (whoosh, pop, click)</span></label>
+              <label class="field"><span>Voice-over</span>
+                <select name="video_voice">
+                  <option value="Charon" selected>Charon: informative, calm</option>
+                  <option value="Kore">Kore: firm, confident</option>
+                  <option value="Puck">Puck: upbeat</option>
+                  <option value="Aoede">Aoede: breezy, friendly</option>
+                  <option value="Fenrir">Fenrir: excitable, energetic</option>
+                  <option value="Leda">Leda: youthful</option>
+                  <option value="Zephyr">Zephyr: bright</option>
+                  <option value="Orus">Orus: firm, steady</option>
+                  <option value="none">No voice-over (sound effects only)</option>
+                </select>
+              </label>
+              <p class="hint">Sound effects are off unless you tick the box. The voice-over is made by Google Gemini, or by a free Microsoft voice when Gemini is unavailable; nothing runs on this PC.</p>
+              <p class="hint">Takes 3 to 6 minutes and uses Claude credits. With “Let me review it first” on, you see the video before anything is posted.</p>
+              <fieldset class="field media-mix" id="media-mix">
+                <legend>With an image too <em>(LinkedIn and X allow one per post)</em></legend>
+                <div class="choice-grid choice-grid-fit" role="radiogroup" aria-label="Image and video">
+                  <label class="choice"><input type="radio" name="media_mix" value="both" checked>
+                    <span><strong>Two posts</strong><small>The video post, then the image as its own post (Instagram and WhatsApp too)</small></span></label>
+                  <label class="choice"><input type="radio" name="media_mix" value="reply">
+                    <span><strong>Image as a reply on X</strong><small>X: the image in a reply under the video. Elsewhere: two posts</small></span></label>
+                  <label class="choice"><input type="radio" name="media_mix" value="alternate">
+                    <span><strong>Take turns</strong><small>Schedules: one run posts the video, the next the image (only that one is made)</small></span></label>
+                </div>
+              </fieldset>
+            </div>
+            <p class="hint">You can also add a video later: open any post and press <strong>Generate video</strong>.</p>
+          </div>
+
+          <!-- 5. When -->
+          <div class="card">
+            <div class="card-head"><span class="step-no">5</span><h2>When?</h2></div>
+            <div class="segmented" role="tablist" aria-label="Timing">
+              <button type="button" role="tab" data-when="once" aria-selected="true">Post once now</button>
+              <button type="button" role="tab" data-when="repeat" aria-selected="false">Repeat on a schedule</button>
+            </div>
+            <div id="repeat-panel" hidden>
+              <div class="pills" role="radiogroup" aria-label="How often">
+                <label class="pill"><input type="radio" name="recurrence" value="hourly"><span>Every hour</span></label>
+                <label class="pill"><input type="radio" name="recurrence" value="every_6_hours"><span>Every 6 hours</span></label>
+                <label class="pill"><input type="radio" name="recurrence" value="every_12_hours"><span>Every 12 hours</span></label>
+                <label class="pill"><input type="radio" name="recurrence" value="daily" checked><span>Daily</span></label>
+              </div>
+              <div class="row-2">
+                <label class="field"><span>Start <em>(India time)</em></span>
+                  <input type="datetime-local" name="start_date">
+                  <small>Leave empty to post the first one now.</small>
+                </label>
+                <label class="field"><span>End <em>(optional)</em></span>
+                  <input type="datetime-local" name="end_date">
+                  <small>Leave empty to keep posting.</small>
+                </label>
+              </div>
+              <p class="hint">Every run researches and writes a fresh post, never a repeat.</p>
+            </div>
+          </div>
+
+          <!-- Advanced -->
+          <details class="card advanced">
+            <summary>Writing preferences</summary>
+            <div class="row-2">
+              <label class="field"><span>Post style</span>
+                <select name="post_style">
+                  <option value="promotional" selected>Promotional ad (sells)</option>
+                  <option value="informative">Informative (educates)</option>
+                </select>
+              </label>
+              <label class="field"><span>Tone</span>
+                <select name="tone">
+                  <option value="professional" selected>Professional</option>
+                  <option value="exciting and persuasive">Exciting</option>
+                  <option value="friendly">Friendly</option>
+                  <option value="inspiring">Inspiring</option>
+                  <option value="informative">Informative</option>
+                  <option value="witty">Witty</option>
+                </select>
+              </label>
+              <label class="field"><span>Language</span>
+                <input name="language" type="text" value="English" maxlength="40">
+              </label>
+              <label class="field"><span>Audience <em>(optional)</em></span>
+                <input name="audience" type="text" maxlength="200" placeholder="e.g. hospital administrators">
+              </label>
+              <label class="field"><span>Call to action <em>(optional)</em></span>
+                <input name="call_to_action" type="text" maxlength="200" placeholder="e.g. Book a demo">
+              </label>
+              <label class="field"><span>Length</span>
+                <select name="max_words">
+                  <option value="120">Short (~120 words)</option>
+                  <option value="220" selected>Medium (~220 words)</option>
+                  <option value="400">Long (~400 words)</option>
+                </select>
+              </label>
+              <label class="field"><span>Emojis</span>
+                <select name="emoji_level">
+                  <option value="none">None</option>
+                  <option value="minimal" selected>A few</option>
+                  <option value="moderate">More</option>
+                </select>
+              </label>
+            </div>
+            <label class="check"><input type="checkbox" name="include_hashtags" checked> Add hashtags</label>
+          </details>
+
+          <label class="check review-check">
+            <input type="checkbox" name="review" checked>
+            <span><strong>Let me review it first</strong> · see the image and text and approve before anything is posted</span>
+          </label>
+          <div class="form-error" id="form-error" role="alert" hidden></div>
+          <button class="btn btn-primary btn-lg" id="submit-button" type="submit">Create post</button>
+        </form>
+
+        <!-- Result -->
+        <aside class="result" id="result" aria-live="polite">
+          <div class="card result-empty" id="result-empty">
+            <div class="empty-art" aria-hidden="true">
+              <svg viewBox="0 0 64 64"><rect x="8" y="10" width="48" height="44" rx="8"/><path d="M18 40l9-12 7 9 5-6 8 9z"/><circle cx="24" cy="22" r="4"/></svg>
+            </div>
+            <h3>Your post will appear here</h3>
+            <p>You’ll see each step as it happens, then a preview for every platform.</p>
+          </div>
+          <div id="result-body" hidden></div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- POSTS -------------------------------------------------------------------------->
+    <section class="view" id="view-posts" hidden>
+      <div class="hero hero-row">
+        <div><h1>Posts</h1><p>Everything published from here, newest first.</p></div>
+        <div class="filters">
+          <select id="filter-platform" aria-label="Platform">
+            <option value="">All platforms</option>
+            <option value="linkedin">LinkedIn</option>
+            <option value="whatsapp">WhatsApp</option>
+            <option value="instagram">Instagram</option>
+            <option value="twitter">X (Twitter)</option>
+          </select>
+          <select id="filter-status" aria-label="Status">
+            <option value="">Any status</option>
+            <option value="AWAITING_APPROVAL">Needs approval</option>
+            <option value="COMPLETED">Published</option>
+            <option value="PARTIALLY_COMPLETED">Partly published</option>
+            <option value="FAILED">Failed</option>
+            <option value="RUNNING">In progress</option>
+          </select>
+          <button class="btn btn-ghost btn-sm" id="posts-refresh" type="button">Refresh</button>
+        </div>
+      </div>
+      <div id="posts-list" class="list"></div>
+      <div class="pager" id="posts-pager"></div>
+    </section>
+
+    <!-- SCHEDULES ---------------------------------------------------------------------->
+    <section class="view" id="view-schedules" hidden>
+      <div class="hero hero-row">
+        <div><h1>Schedules</h1><p>Recurring posts. Times are shown in India time (IST).</p></div>
+        <button class="btn btn-ghost btn-sm" id="schedules-refresh" type="button">Refresh</button>
+      </div>
+      <div id="schedules-list" class="list"></div>
+    </section>
+
+    <!-- CONNECTIONS -------------------------------------------------------------------->
+    <section class="view" id="view-connections" hidden>
+      <div class="hero hero-row">
+        <div><h1>Connections</h1><p>Connect or disconnect your accounts and choose your WhatsApp groups.</p></div>
+        <button class="btn btn-ghost btn-sm" id="connections-refresh" type="button">Check again</button>
+      </div>
+      <div id="connections-list" class="conn-grid"></div>
+      <div class="card" id="groups-card">
+        <div class="card-head card-head-row">
+          <div><h2>WhatsApp groups</h2><p class="muted">Only selected groups receive posts.</p></div>
+          <button class="btn btn-ghost btn-sm" id="discover-groups" type="button">Find groups</button>
+        </div>
+        <div id="groups-manage"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Post detail -->
+  <dialog id="detail-dialog" class="dialog dialog-wide">
+    <div class="dialog-head">
+      <h2 id="detail-title">Post</h2>
+      <button class="icon-btn" type="button" data-close aria-label="Close">×</button>
+    </div>
+    <div id="detail-body" class="dialog-body"></div>
+  </dialog>
+
+  <!-- Log in / sign up / verify: a full page shown while logged out -->
+  <div class="auth" id="auth-page" hidden>
+    <aside class="auth-side" aria-hidden="true">
+      <div class="auth-brand">
+        <svg class="logo" viewBox="0 0 32 32" width="40" height="40" aria-hidden="true"><defs><linearGradient id="logo-grad-side" x1="0" y1="0" x2="32" y2="32" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#6d28d9"/><stop offset="1" stop-color="#db2777"/></linearGradient></defs><rect width="32" height="32" rx="8" fill="url(#logo-grad-side)"/><path d="M21.5 9.5h-8a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7h-8" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round"/><circle cx="24" cy="9.5" r="2" fill="#fde68a"/></svg>
+        <span>Social Post Studio</span>
+      </div>
+      <div class="auth-pitch">
+        <h2>Research it, write it, design it, post it.</h2>
+        <p>One idea becomes a ready-to-publish post for every network you use.</p>
+        <ul class="auth-points">
+          <li><span class="auth-dot"></span>Fresh research and a new angle every time</li>
+          <li><span class="auth-dot"></span>A designed poster or video for each post</li>
+          <li><span class="auth-dot"></span>LinkedIn, Instagram, X and WhatsApp groups, on a schedule</li>
+        </ul>
+      </div>
+      <div class="auth-chips">
+        <span class="platform-badge pf-linkedin">in</span><span class="platform-badge pf-instagram">IG</span>
+        <span class="platform-badge pf-twitter">X</span><span class="platform-badge pf-whatsapp">W</span>
+      </div>
+    </aside>
+
+    <main class="auth-main">
+      <div class="auth-card">
+        <div class="auth-brand auth-brand-mobile">
+          <svg class="logo" viewBox="0 0 32 32" width="34" height="34" aria-hidden="true"><defs><linearGradient id="logo-grad-mobile" x1="0" y1="0" x2="32" y2="32" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#6d28d9"/><stop offset="1" stop-color="#db2777"/></linearGradient></defs><rect width="32" height="32" rx="8" fill="url(#logo-grad-mobile)"/><path d="M21.5 9.5h-8a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7h-8" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round"/><circle cx="24" cy="9.5" r="2" fill="#fde68a"/></svg>
+          <span>Social Post Studio</span>
+        </div>
+
+        <form id="login-form" novalidate>
+          <h1 id="login-title">Welcome back</h1>
+          <p class="auth-sub" id="login-intro">Log in to create posts and manage your connected accounts.</p>
+          <label class="field"><span>Email</span>
+            <input type="email" id="login-email" autocomplete="username" required maxlength="254" placeholder="you@example.com">
+          </label>
+          <div class="field">
+            <div class="label-row">
+              <label for="login-password">Password</label>
+              <button class="link-btn link-sm" type="button" id="login-forgot">Forgot password?</button>
+            </div>
+            <input type="password" id="login-password" autocomplete="current-password" required minlength="8" maxlength="256"
+                   placeholder="At least 8 characters">
+            <label class="check show-pass-row"><input type="checkbox" class="show-pass" data-for="login-password"> Show password</label>
+          </div>
+          <div class="form-error" id="login-error" role="alert" hidden></div>
+          <button class="btn btn-primary btn-lg auth-submit" type="submit" id="login-submit">Log in</button>
+          <p class="login-switch">
+            <span id="login-switch-text">New here?</span>
+            <button class="link-btn" type="button" id="login-switch">Create an account</button>
+          </p>
+          <p class="login-switch login-admin"><button class="link-btn" type="button" id="login-use-key">Admin: use the API key</button></p>
+        </form>
+
+        <!-- Forgot password: 1) email -> 2) code + new password -->
+        <form id="reset-form" novalidate hidden>
+          <div class="auth-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="26" height="26"><rect x="5" y="10.5" width="14" height="10" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="15.5" r="1.4" fill="currentColor"/></svg>
+          </div>
+          <h1 id="reset-title">Reset your password</h1>
+          <p class="auth-sub" id="reset-text">Enter your account's email and we'll send you a 6-digit code.</p>
+
+          <div id="reset-step-email">
+            <label class="field"><span>Email</span>
+              <input type="email" id="reset-email" autocomplete="username" maxlength="254" placeholder="you@example.com">
+            </label>
+          </div>
+
+          <div id="reset-step-code" hidden>
+            <span class="field-label">Code from the email</span>
+            <div class="otp" id="reset-otp" role="group" aria-label="6-digit reset code">
+              <input class="otp-box" inputmode="numeric" autocomplete="one-time-code" maxlength="6" aria-label="Digit 1">
+              <input class="otp-box" inputmode="numeric" autocomplete="off" maxlength="1" aria-label="Digit 2">
+              <input class="otp-box" inputmode="numeric" autocomplete="off" maxlength="1" aria-label="Digit 3">
+              <span class="otp-gap" aria-hidden="true"></span>
+              <input class="otp-box" inputmode="numeric" autocomplete="off" maxlength="1" aria-label="Digit 4">
+              <input class="otp-box" inputmode="numeric" autocomplete="off" maxlength="1" aria-label="Digit 5">
+              <input class="otp-box" inputmode="numeric" autocomplete="off" maxlength="1" aria-label="Digit 6">
+            </div>
+            <div class="field">
+              <label for="reset-password" class="field-label">New password</label>
+              <input type="password" id="reset-password" autocomplete="new-password" minlength="8" maxlength="256"
+                     placeholder="At least 8 characters">
+            </div>
+            <div class="field">
+              <label for="reset-password2" class="field-label">Confirm new password</label>
+              <input type="password" id="reset-password2" autocomplete="new-password" minlength="8" maxlength="256"
+                     placeholder="Type it again">
+              <label class="check show-pass-row"><input type="checkbox" class="show-pass" data-for="reset-password reset-password2"> Show passwords</label>
+            </div>
+          </div>
+
+          <div class="form-error" id="reset-error" role="alert" hidden></div>
+          <button class="btn btn-primary btn-lg auth-submit" type="submit" id="reset-submit">Send code</button>
+          <p class="login-switch" id="reset-resend-row" hidden>
+            <span>Didn't get it? Check spam, or</span>
+            <button class="link-btn" type="button" id="reset-resend">send a new code</button>
+          </p>
+          <p class="login-switch"><button class="link-btn" type="button" id="reset-back">← Back to log in</button></p>
+        </form>
+
+        <!-- Email verification: after sign-up, or when an unverified account logs in -->
+        <form id="verify-form" novalidate hidden>
+          <div class="auth-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="26" height="26"><path d="M4 6.5h16a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1z" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3.5 7.5l8.5 6 8.5-6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+          </div>
+          <h1>Check your email</h1>
+          <p class="auth-sub" id="verify-text">We sent a 6-digit code to your email.</p>
+          <div class="otp" id="otp-boxes" role="group" aria-label="6-digit verification code">
+            <input class="otp-box" inputmode="numeric" autocomplete="one-time-code" maxlength="6" aria-label="Digit 1">
+            <input class="otp-box" inputmode="numeric" autocomplete="off" maxlength="1" aria-label="Digit 2">
+            <input class="otp-box" inputmode="numeric" autocomplete="off" maxlength="1" aria-label="Digit 3">
+            <span class="otp-gap" aria-hidden="true"></span>
+            <input class="otp-box" inputmode="numeric" autocomplete="off" maxlength="1" aria-label="Digit 4">
+            <input class="otp-box" inputmode="numeric" autocomplete="off" maxlength="1" aria-label="Digit 5">
+            <input class="otp-box" inputmode="numeric" autocomplete="off" maxlength="1" aria-label="Digit 6">
+          </div>
+          <div class="form-error" id="verify-error" role="alert" hidden></div>
+          <button class="btn btn-primary btn-lg auth-submit" type="submit" id="verify-submit">Verify email</button>
+          <p class="login-switch">
+            <span>Didn't get it? Check spam, or</span>
+            <button class="link-btn" type="button" id="verify-resend">send a new code</button>
+          </p>
+          <p class="login-switch"><button class="link-btn" type="button" id="verify-back">← Use a different email</button></p>
+        </form>
+      </div>
+    </main>
+  </div>
+
+  <!-- Log out confirmation -->
+  <dialog id="logout-dialog" class="dialog confirm-dialog" aria-labelledby="logout-title">
+    <div class="confirm-body">
+      <div class="confirm-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="24" height="24"><path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><path d="M10 16l-4-4 4-4M6 12h10" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </div>
+      <h2 id="logout-title">Log out?</h2>
+      <p class="muted" id="logout-text">You'll need your email and password to log in again.</p>
+      <div class="confirm-actions">
+        <button class="btn btn-ghost" type="button" id="logout-cancel">Cancel</button>
+        <button class="btn btn-danger-solid" type="button" id="logout-confirm">Log out</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- API key (admin / owner account) -->
+  <dialog id="key-dialog" class="dialog">
+    <form method="dialog" id="key-form">
+      <div class="dialog-head"><h2>Log in with the API key</h2></div>
+      <div class="dialog-body stack">
+        <label class="field"><span>API key</span>
+          <input type="password" id="key-input" autocomplete="off" required>
+        </label>
+        <label class="check"><input type="checkbox" id="key-remember"> Remember on this device</label>
+        <div class="form-error" id="key-error" role="alert" hidden></div>
+        <div class="dialog-actions">
+          <button class="btn btn-ghost" type="button" id="key-back">Back</button>
+          <button class="btn btn-primary" type="submit">Continue</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" hidden></div>
+</body>
+</html>

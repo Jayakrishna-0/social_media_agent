@@ -1,0 +1,444 @@
+"""Image Generator Agent: reuses uploaded images or generates a fresh one.
+
+Rules: an uploaded image is never silently replaced; a failure is never reported as generated.
+"""
+from __future__ import annotations
+
+import dataclasses
+import difflib
+import io
+import random
+import re
+import uuid
+from typing import Literal, Optional
+
+from pydantic import BaseModel
+
+from app.agents.base import SocialAgent, coerce_output
+from app.schemas.input_schema import ImageMode
+from app.schemas.post_schema import ImagePrompt, ImageResult, ImageStatus, ImageTextRead
+from app.utils.token_usage import record_usage
+from app.tools.image_tools import ImageProvider, store_generated_image
+from app.tools.website_tools import fetch_logo
+from app.utils.file_handler import UnsafePathError, safe_join, to_project_relative
+from app.utils.logger import get_logger
+from app.utils.media_handler import CORNERS, InvalidImageError, add_logo, inspect_image_bytes
+from app.utils.retry_handler import retry_async
+
+log = get_logger(__name__)
+
+
+class ImageInput(BaseModel):
+    original_topic: str
+    angle: str
+    content: str
+    image_mode: ImageMode = ImageMode.AUTO
+    image_style: Literal["poster", "illustration"] = "poster"
+    headline: Optional[str] = None  # the post's hook, fallback poster headline
+    uploaded_image: Optional[str] = None  # stored filename inside the uploads directory
+    promotional: bool = False  # design an ad creative instead of an informative poster
+    offer: Optional[str] = None  # the user's real offer, shown on a badge exactly as written
+    brand_name: Optional[str] = None  # context for the concept only; never rendered in the image
+    brand_color: Optional[str] = None  # validated hex colour from the website
+    logo_urls: list[str] = []  # the website's real logo candidates; composited onto poster/ad images
+    user_request: Optional[str] = None  # the user's own words: what they asked for comes first
+
+
+
+# ===========================================================================================
+# IMAGE INSTRUCTIONS: the creative direction for designed images (image_style "poster" / "Ad creative").
+#   PLANNER_RULES: what the text model is told when it plans the image (concept, scene, wording).
+#   DESIGN_RULES:  added to the final prompt sent to the image model (look, typography, limits).
+# No reference layouts: the planner is prompted with a structured brief (context, specifics, tone,
+# limitations, several versions -> pick the best), so each image is designed for its own post.
+# Illustrations ("illustration" style) don't use these rules and never contain text.
+# ===========================================================================================
+PLANNER_RULES: list[str] = [
+    # Context
+    "Context: you are a senior art director at a top creative agency. You are designing the single image for a "
+    "promotional social media post about the product below. Read the post carefully: who the product is for, the "
+    "problem it solves and the main benefit it promises.",
+    # Multiple versions, then choose
+    "Versions: first think of THREE clearly different creative concepts for this post, for example (1) a bold visual "
+    "metaphor for the benefit, (2) the product or its result in a real, relatable moment, and (3) a striking graphic "
+    "or typographic idea. Then choose the one that is most surprising and memorable while still selling the benefit "
+    "at a glance. Describe only the chosen concept.",
+    # Specifics: what and how
+    "Specifics: in 'prompt', describe the chosen image precisely: the main subject and what it is doing, supporting "
+    "objects, the setting, the composition and where the text sits, camera angle, lighting, colour palette, "
+    "materials and rendering style (photo, 3D render, illustration). For apps, software and websites, show the "
+    "product on a device whose screen is built only from visuals (cards, icons, charts, photos, no words).",
+    # Tone of voice
+    "Tone: match the image to the post's tone: energetic and bold for launches and offers, warm and human for "
+    "services about people, sleek and confident for business software, playful for consumer products.",
+    # Limitations
+    "Limitations: avoid clichés (robots, glowing brains, handshakes, light bulbs, people pointing at screens, generic "
+    "stock offices) and avoid template looks. Never add names, prices, dates or numbers the post does not state.",
+    # Text on the image
+    "'headline' = a bold, clever promise of 3 to 5 words that sells the result; it must be true to the post. "
+    "'subheadline' = one supporting line of at most 10 words. 'call_to_action' = 2 or 3 words.",
+    "'key_points' = 3 or 4 features from the post, each written as 'Title: description', where the title has 2 or "
+    "3 words and the description is one short line of 4 to 7 plain, common words (for example 'Instant answers: "
+    "find any document in seconds'). Use only facts the post states.",
+    "'concept' = the chosen concept in one sentence.",
+]
+DESIGN_RULES: list[str] = [
+    "Quality: a premium, scroll-stopping promotional image for social media, with one striking focal point, a clear "
+    "visual hierarchy, generous margins and polished, high-end rendering (realistic lighting, depth, materials and "
+    "detail). Never flat clip art, simple outline icons or an empty background.",
+    "Colour: the brand colour given below as the main colour; without one, the palette in the description.",
+    "Typography: the Headline is large, bold, modern and perfectly legible, with its key word emphasised in the main "
+    "colour; any other text is smaller and clearly secondary. Text sits on calm areas of the image.",
+    "Features: each Feature title is bold, with its Feature description in a smaller, regular weight directly "
+    "under it, next to a glossy icon that matches it. Arrange the features as a neat, evenly spaced list or grid "
+    "with clear spacing, so every line is easy to read.",
+    "Device screens, if any, are sharp and show a clean interface made ONLY of visuals: app icons, photos, charts, "
+    "avatars, coloured cards and buttons. Screens contain NO letters, words or numbers at all.",
+    "No website address, footer bar, copyright symbol, signature or watermark anywhere; the corners stay clean.",
+    "Never draw the advertised brand's own logo or name: the real logo is added afterwards. Icons of well-known tools "
+    "named in the description may appear.",
+    "No placeholder text, invented names, prices or statistics: every word in the image is one of the texts listed "
+    "below, in large, clear, perfectly spelled letters.",
+]
+
+# What the planner must return. This is the data contract, not creative direction.
+POSTER_OUTPUT = (
+    "Return: 'prompt' = a description of the image to generate; 'headline', 'subheadline', 'key_points' and "
+    "'call_to_action' = the short texts to show on the image, taken from the post (leave any of them empty when "
+    "not needed); 'concept' = the image idea in one sentence; and a short 'alt_text'."
+)
+ILLUSTRATION_OUTPUT = "Return: 'prompt' = a description of the image to generate (no text in it) and a short 'alt_text'."
+# Accuracy rules (zero tolerance for invented or misspelled content), kept independent of the creative direction.
+FACT_RULES = [
+    "Only use facts that are in the post. Never invent offers, prices, numbers, features, contact details or URLs.",
+    "Never put the brand or product name in any image text: the real logo is added afterwards.",
+]
+MAX_BADGE_WORDS = 8
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+
+
+def _short(text: str, words: int) -> str:
+    return " ".join(text.replace('"', "'").split()[:words])
+
+
+def drop_brand_mentions(design: ImagePrompt, brand_name: Optional[str]) -> None:
+    """Remove short image texts that name the brand: the model misspells names and the logo already shows it."""
+    words = [w.lower() for w in (brand_name or "").replace("-", " ").split() if len(w) >= 3]
+    if not words:
+        return
+    mentions = lambda text: any(w in text.lower() for w in words)  # noqa: E731
+    if mentions(design.call_to_action):
+        design.call_to_action = ""
+    if mentions(design.subheadline):
+        design.subheadline = ""
+    design.key_points = [p for p in design.key_points if not mentions(p)]
+
+
+def grounded(text: str, source: str) -> bool:
+    """Zero tolerance for invented numbers: every number in an image text must appear in the post."""
+    return all(number in source for number in _NUMBER.findall(text))
+
+
+def ground_texts(design: ImagePrompt, source: str, fallback_headline: Optional[str]) -> None:
+    """Drop image texts whose numbers are not in the post (e.g. 'Integrates 45+ tools' when 45 is unstated)."""
+    design.key_points = [p for p in design.key_points if grounded(p, source)]
+    if not grounded(design.subheadline, source):
+        design.subheadline = ""
+    if not grounded(design.headline, source):
+        design.headline = fallback_headline if fallback_headline and grounded(fallback_headline, source) else ""
+    if not grounded(design.call_to_action, source):
+        design.call_to_action = ""
+
+
+def canvas_rule(size: str) -> str:
+    """Composition guidance for the configured IMAGE_SIZE (e.g. '1088x1360' -> a tall 4:5 portrait)."""
+    try:
+        width, height = (int(v) for v in size.lower().split("x"))
+    except ValueError:
+        return ""
+    if height > width * 1.05:
+        return (
+            "Canvas: a tall portrait canvas (about 4:5). Use the full height: headline area at the top, the hero "
+            "visual in the middle, features and the call to action in the lower part, with nothing important at "
+            "the very edges."
+        )
+    if width > height * 1.05:
+        return "Canvas: a wide landscape canvas. Spread the composition horizontally, with text on one side."
+    return "Canvas: a square canvas. Balance the composition within the square."
+
+
+def logo_space(corner: str) -> str:
+    return f"Leave the {corner} corner free of text and important details: a logo is placed there afterwards."
+
+
+def split_feature(point: str) -> tuple[str, str]:
+    """'Instant answers: find any document in seconds' -> ('Instant answers', 'find any document in seconds')."""
+    for sep in (":", " — ", " – ", " - "):
+        if sep in point:
+            title, detail = point.split(sep, 1)
+            title, detail = title.strip(), detail.strip()
+            if title and detail:
+                return title, detail[0].upper() + detail[1:]
+    return point.strip(), ""
+
+
+def image_texts(design: ImagePrompt, headline: Optional[str], offer: Optional[str]) -> list[tuple[str, str]]:
+    """The exact (label, text) pairs the image shows; the spelling check expects the same list."""
+    texts = [("Headline", _short(design.headline or headline or "", 8)), ("Subheadline", _short(design.subheadline, 12))]
+    for point in [p for p in design.key_points if p.strip()][:4]:
+        title, detail = split_feature(point)
+        texts.append(("Feature title", _short(title, 4)))
+        if detail:
+            texts.append(("Feature description", _short(detail, 8)))
+    if offer and len(offer.split()) <= MAX_BADGE_WORDS:
+        texts.append(("Offer", _short(offer, MAX_BADGE_WORDS)))
+    cta = design.call_to_action.strip()
+    if cta and len(cta.split()) <= 4:  # a cut-off call to action reads worse than none
+        texts.append(("Call to action", _short(cta, 4)))
+    return [(label, text) for label, text in texts if text.strip()]
+
+
+def final_image_prompt(
+    design: ImagePrompt,
+    texts: list[tuple[str, str]],
+    *,
+    with_text: bool,
+    brand_color: Optional[str] = None,
+    logo_corner: Optional[str] = None,
+    canvas: str = "",
+) -> str:
+    """The prompt sent to the image model: the planned image, the design rules and the exact text."""
+    lines = [design.prompt.strip(), *(DESIGN_RULES if with_text else [])]
+    if canvas:
+        lines.append(canvas)
+    if brand_color:
+        lines.append(f"Brand colour: {brand_color}.")
+    if logo_corner:
+        lines.append(logo_space(logo_corner))
+    if with_text and texts:
+        lines.append("Show ONLY the text below, spelled exactly as written, and no other words or letters:")
+        lines += [f'- {label}: "{text}"' for label, text in texts]
+    else:
+        lines.append("The image contains no text, letters, logos or watermarks.")
+    return "\n".join(lines)
+
+
+_WORD = re.compile(r"[A-Za-z][A-Za-z'’-]{2,}")
+READ_TEXT_PROMPT = (
+    "Transcribe every word that is visible in this image exactly as it is drawn, letter by letter, including any "
+    "spelling mistakes. Do not correct, translate or guess. Return the words in reading order."
+)
+
+
+def spelling_errors(read_words: list[str], expected: list[str]) -> list[tuple[str, str]]:
+    """Words on the image that are near-misses of an approved word: ('knewledge', 'knowledge').
+
+    Unrelated words (a logo, decorative lettering) are ignored; only garbled approved words count.
+    """
+    vocab = {w.lower() for text in expected for w in _WORD.findall(text)}
+    errors: list[tuple[str, str]] = []
+    for chunk in read_words:
+        for word in _WORD.findall(chunk):
+            lower = word.lower()
+            if lower in vocab:
+                continue
+            close = difflib.get_close_matches(lower, vocab, n=1, cutoff=0.75)
+            if close and (word, close[0]) not in errors:
+                errors.append((word, close[0]))
+    return errors
+
+
+# A single stray word can be an icon label the reader guessed; two or more means real unwanted text.
+MIN_EXTRA_WORDS = 2
+
+
+def extra_words(read_words: list[str], expected: list[str]) -> list[str]:
+    """Words on the image that are neither approved nor a misspelling of an approved word
+    (gibberish on device screens, fake watermarks, invented labels)."""
+    vocab = {w.lower() for text in expected for w in _WORD.findall(text)}
+    extras: list[str] = []
+    for chunk in read_words:
+        for word in _WORD.findall(chunk):
+            lower = word.lower()
+            if lower in vocab or difflib.get_close_matches(lower, vocab, n=1, cutoff=0.75) or word in extras:
+                continue
+            extras.append(word)
+    return extras
+
+
+class ImageGeneratorAgent(SocialAgent):
+    name = "Image Generator Agent"
+    role = "Plans and generates post images, or reuses an uploaded one"
+    output_schema = ImagePrompt
+    temperature = 1.0  # more varied creative ideas (text planner only; no extra image cost)
+    instructions = [
+        "Plan the image for a social media post.",
+        "The user's request comes first: if it says what the image should show, plan exactly that.",
+    ]
+
+    def __init__(self, *args, provider: Optional[ImageProvider] = None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.provider = provider
+
+    def _reuse_upload(self, filename: str) -> ImageResult:
+        try:
+            path = safe_join(self.settings.upload_dir, filename)
+            info = inspect_image_bytes(path.read_bytes(), self.settings.max_upload_bytes)
+        except (UnsafePathError, OSError, InvalidImageError) as exc:
+            return ImageResult(status=ImageStatus.FAILED, error=f"Uploaded image unavailable: {exc}")
+        return ImageResult(
+            status=ImageStatus.UPLOADED_REUSED,
+            path=to_project_relative(path),
+            mime_type=info.mime_type,
+            width=info.width,
+            height=info.height,
+            size_bytes=info.size_bytes,
+        )
+
+    async def run(self, data: ImageInput) -> ImageResult:
+        mode = data.image_mode
+        if mode == ImageMode.NONE:
+            return ImageResult(status=ImageStatus.SKIPPED, error="Image disabled by preferences")
+        if data.uploaded_image and mode in (ImageMode.AUTO, ImageMode.REUSE_UPLOADED):
+            return self._reuse_upload(data.uploaded_image)
+        if mode == ImageMode.REUSE_UPLOADED:
+            return ImageResult(status=ImageStatus.SKIPPED, error="No uploaded image to reuse")
+        if self.provider is None:
+            status = ImageStatus.FAILED if mode == ImageMode.GENERATE else ImageStatus.SKIPPED
+            return ImageResult(status=status, error="No image generation provider configured")
+
+        try:
+            poster = data.image_style == "poster"
+            offer_text = data.offer if poster and data.promotional else None
+            rules = [*(PLANNER_RULES if poster else []), POSTER_OUTPUT if poster else ILLUSTRATION_OUTPUT, *FACT_RULES]
+            context = [
+                f"Original topic: {data.original_topic}",
+                f"Angle: {data.angle}",
+                f"The user's request (follow it first): {data.user_request[:1000]}" if data.user_request else "",
+                f"Product/brand (context only, do not show it): {data.brand_name}" if data.brand_name else "",
+                f"Offer (use exactly, never invent others): {offer_text}" if offer_text else "",
+            ]
+            prompt: ImagePrompt = await self.ask(
+                "Rules:\n" + "\n".join(rules) + "\n\n" + "\n".join(c for c in context if c)
+                + f"\nPost:\n{data.content[:1500]}"
+            )
+            drop_brand_mentions(prompt, data.brand_name)
+            ground_texts(prompt, f"{data.content}\n{data.offer or ''}", data.headline)
+            texts = image_texts(prompt, data.headline, offer_text) if poster else []
+            # The real logo is fetched first so the image model only reserves space when there is one to place.
+            logo = await fetch_logo(data.logo_urls) if poster and data.logo_urls else None
+            # The logo goes to a random corner; add_logo moves it if that corner turns out busy.
+            corner = random.choice(CORNERS) if logo is not None else None
+            final_prompt = final_image_prompt(
+                prompt,
+                texts,
+                with_text=poster,
+                brand_color=data.brand_color if poster else None,
+                logo_corner=corner,
+                canvas=canvas_rule(self.settings.image_size),
+            )
+            raw = await retry_async(lambda: self.provider.generate(final_prompt), self.policy, label="image generation")
+            warnings: list[str] = []
+            if texts and self.settings.image_text_check and self.llm_available:
+                raw, warnings = await self._check_spelling(raw, final_prompt, [t for _, t in texts])
+            if logo is not None:
+                try:
+                    raw = add_logo(raw, logo, preferred=corner)
+                except Exception as exc:  # the image is still usable without the logo
+                    log.warning("Could not place the logo on the image: %s", exc)
+            path, info = store_generated_image(raw, self.settings.generated_images_dir)
+        except Exception as exc:
+            log.warning("Image generation failed: %s", exc)
+            return ImageResult(status=ImageStatus.FAILED, error=f"Image generation failed: {exc}")
+        return ImageResult(
+            status=ImageStatus.GENERATED,
+            path=to_project_relative(path),
+            mime_type=info.mime_type,
+            width=info.width,
+            height=info.height,
+            size_bytes=info.size_bytes,
+            prompt=final_prompt,
+            alt_text=prompt.alt_text,
+            concept=prompt.concept or None,
+            warnings=warnings,
+        )
+
+    async def _text_problems(self, raw: bytes, expected: list[str]) -> tuple[list[tuple[str, str]], list[str]]:
+        """(misspelled approved words, unrequested words) found on the image."""
+        read = await self._read_text(raw)
+        return spelling_errors(read, expected), extra_words(read, expected)
+
+    async def _check_spelling(self, raw: bytes, final_prompt: str, expected: list[str]) -> tuple[bytes, list[str]]:
+        """Read the image's words back; regenerate once if a word is garbled or unrequested text appears
+        (for example gibberish on a phone screen or a fake watermark)."""
+        if not expected:
+            return raw, []
+        try:
+            errors, extras = await self._text_problems(raw, expected)
+        except Exception as exc:  # the check is a safety net; never fail the image because of it
+            log.warning("Could not read the text on the image: %s", exc)
+            return raw, []
+        score = lambda e, x: len(e) + (len(x) if len(x) >= MIN_EXTRA_WORDS else 0)  # noqa: E731
+        if not score(errors, extras):
+            return raw, []
+        notes = []
+        if errors:
+            notes.append("it misspelled words (" + "; ".join(f"'{w}' must be '{r}'" for w, r in errors) + ")")
+        if len(extras) >= MIN_EXTRA_WORDS:
+            notes.append("it showed text that was not requested (" + ", ".join(f"'{w}'" for w in extras[:8]) + ")")
+        log.info("Image text problems: %s; regenerating once", "; ".join(notes))
+        retry_prompt = (
+            f"{final_prompt}\nTEXT IS CRITICAL: a previous version failed because " + " and ".join(notes) + ". Write "
+            "ONLY these texts, each exactly letter by letter: " + " | ".join(f'"{t}"' for t in expected) + ". Device "
+            "screens, backgrounds and corners contain no letters, numbers, watermarks or signatures at all."
+        )
+        retried = await retry_async(lambda: self.provider.generate(retry_prompt), self.policy, label="image generation")
+        try:
+            retry_errors, retry_extras = await self._text_problems(retried, expected)
+        except Exception:
+            retry_errors, retry_extras = errors, extras
+        if score(retry_errors, retry_extras) <= score(errors, extras):
+            raw, errors, extras = retried, retry_errors, retry_extras
+        warnings = []
+        if errors:
+            wrong = ", ".join(f"'{w}' (should be '{r}')" for w, r in errors)
+            warnings.append(f"The image may contain misspelled words: {wrong}. Check it before approving.")
+        if len(extras) >= MIN_EXTRA_WORDS:
+            warnings.append(
+                "The image may contain unrequested text: " + ", ".join(f"'{w}'" for w in extras[:8]) + ". Check it before approving."
+            )
+        return raw, warnings
+
+    async def _read_text(self, raw: bytes) -> list[str]:
+        """Transcribe the words drawn on an image with the vision LLM (downscaled to keep it cheap)."""
+        from PIL import Image as PILImage
+
+        with PILImage.open(io.BytesIO(raw)) as img:
+            small = img.convert("RGB")
+        small.thumbnail((1024, 1024))
+        path = self.settings.generated_images_dir / f"check_{uuid.uuid4().hex}.jpg"
+        small.save(path, "JPEG", quality=88)
+        try:
+            if self.runner is not None:  # injected runner (offline testing)
+                result = await self._ask_once(READ_TEXT_PROMPT, ImageTextRead, [path])
+            else:
+                result = await self._transcribe(path)
+        finally:
+            path.unlink(missing_ok=True)
+        return list(result.words)
+
+    async def _transcribe(self, path) -> ImageTextRead:
+        """Zero-temperature reader: it must copy the letters, not imagine them."""
+        from agno.agent import Agent
+        from agno.media import Image as AgnoImage
+
+        if getattr(self, "_reader_agent", None) is None:
+            model = self.model
+            if dataclasses.is_dataclass(model) and hasattr(model, "temperature"):
+                model = dataclasses.replace(model, temperature=0.0)
+            self._reader_agent = Agent(
+                name=f"{self.name} (text check)", model=model, output_schema=ImageTextRead, markdown=False, telemetry=False
+            )
+        run = await self._reader_agent.arun(READ_TEXT_PROMPT, images=[AgnoImage(filepath=str(path))])
+        record_usage(f"{self.name} (text check)", getattr(run, "metrics", None))
+        return coerce_output(run.content, ImageTextRead)

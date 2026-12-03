@@ -1,0 +1,167 @@
+"""User-facing input models shared by Mode A and Mode B."""
+from __future__ import annotations
+
+from enum import Enum
+from typing import Literal, Optional
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from app.tools.website_tools import find_url
+
+
+class Platform(str, Enum):
+    LINKEDIN = "linkedin"
+    WHATSAPP = "whatsapp"
+    INSTAGRAM = "instagram"
+    TWITTER = "twitter"
+
+
+class InputType(str, Enum):
+    TOPIC = "TOPIC"
+    SCRIPT = "SCRIPT"
+    TEXT = "TEXT"
+    IMAGE = "IMAGE"
+    TEXT_AND_IMAGE = "TEXT_AND_IMAGE"
+    WEBSITE = "WEBSITE"  # a post about a website the user linked or named
+
+
+class ImageMode(str, Enum):
+    AUTO = "auto"  # reuse an uploaded image if present, otherwise generate one
+    GENERATE = "generate"  # always generate (an uploaded image is kept as reference only when asked)
+    REUSE_UPLOADED = "reuse_uploaded"
+    NONE = "none"
+
+
+# Video styles: "launch" = saas-launch-motion film; the others = saas-social-posts formats
+# (F1 capability drop, F2 micro-loop, F3 use-case story; "social" lets Claude pick).
+VideoStyle = Literal["social", "capability_drop", "micro_loop", "use_case", "launch"]
+
+# Narration voices for videos (Gemini TTS prebuilt voices). "none" = no voice-over.
+VideoVoice = Literal[
+    "Charon", "Kore", "Puck", "Aoede", "Fenrir", "Leda", "Zephyr", "Orus", "none",
+]
+
+
+class ContentPreferences(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tone: str = Field(default="professional", max_length=60)
+    audience: Optional[str] = Field(default=None, max_length=200)
+    language: str = Field(default="English", max_length=40)
+    max_words: int = Field(default=220, ge=40, le=600)
+    include_hashtags: bool = True
+    max_hashtags: int = Field(default=5, ge=0, le=10)
+    emoji_level: Literal["none", "minimal", "moderate"] = "minimal"
+    call_to_action: Optional[str] = Field(default=None, max_length=200)
+    # "promotional": ad copy and ad creative that sell; "informative": educational post.
+    post_style: Literal["promotional", "informative"] = "promotional"
+    # A real offer to feature, e.g. "20% off until Sunday". Never invented when empty.
+    offer: Optional[str] = Field(default=None, max_length=200)
+    image_mode: ImageMode = ImageMode.AUTO
+    # "poster": designed graphic with headline, key points and the website; "illustration": picture without text.
+    image_style: Literal["poster", "illustration"] = "poster"
+    allow_post_without_image: bool = True
+    # Motion-graphics video written by Claude Code and rendered locally (takes several minutes).
+    video_mode: Literal["none", "generate"] = "none"
+    video_aspect: Literal["16x9", "9x16", "1x1"] = "16x9"
+    video_max_seconds: int = Field(default=30, ge=10, le=60)
+    video_voice: Optional[VideoVoice] = None  # None = the server default (VIDEO_VOICE)
+    video_style: Optional[VideoStyle] = None  # None = the server default (VIDEO_STYLE)
+    video_sfx: Optional[bool] = None  # sound effects; None = the server default (VIDEO_SFX)
+    # When a post has both an image and a video (LinkedIn and X allow only one of them per post):
+    #   both      = the video post, then a second post with the image (Instagram/WhatsApp: both too)
+    #   reply     = like both, but on X the image goes in a reply under the video post (a thread)
+    #   alternate = scheduled runs take turns: one run posts the video, the next the image (only that one is made)
+    #   video_only / image_only are set by the scheduler for one alternate run, not chosen directly
+    media_mix: Literal["both", "reply", "alternate", "video_only", "image_only"] = "both"
+    # Mode A only: publish a user supplied script without rewriting it.
+    use_script_verbatim: bool = False
+
+
+class PostRequest(BaseModel):
+    """Validated Mode A request (also reused internally for scheduled runs)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    topic: Optional[str] = Field(default=None, max_length=300)
+    script: Optional[str] = Field(default=None, max_length=6000)
+    text: Optional[str] = Field(default=None, max_length=6000)
+    website: Optional[str] = Field(
+        default=None,
+        max_length=500,
+        description="A website to post about: a link (https://...), a domain (example.com) or a name (\"the Stripe website\")",
+    )
+    uploaded_image: Optional[str] = Field(default=None, description="Stored upload filename (not a path)")
+    platforms: list[Platform] = Field(default_factory=lambda: [Platform.LINKEDIN], min_length=1)
+    whatsapp_group_ids: list[str] = Field(default_factory=list)
+    preferences: ContentPreferences = Field(default_factory=ContentPreferences)
+    # Stop before publishing so the user can approve the post and image (one-time posts only;
+    # scheduled runs always publish on their own).
+    require_approval: bool = False
+
+    @field_validator("topic", "script", "text", "website")
+    @classmethod
+    def _strip(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        v = v.strip()
+        return v or None
+
+    @field_validator("platforms")
+    @classmethod
+    def _dedupe_platforms(cls, v: list[Platform]) -> list[Platform]:
+        return list(dict.fromkeys(v))
+
+    @field_validator("whatsapp_group_ids")
+    @classmethod
+    def _clean_groups(cls, v: list[str]) -> list[str]:
+        cleaned = [g.strip() for g in v if g and g.strip()]
+        for g in cleaned:
+            if len(g) > 200:
+                raise ValueError("WhatsApp group id too long")
+        return list(dict.fromkeys(cleaned))
+
+    @field_validator("uploaded_image")
+    @classmethod
+    def _bare_filename(cls, v: Optional[str]) -> Optional[str]:
+        if v and ("/" in v or "\\" in v or ".." in v):
+            raise ValueError("uploaded_image must be a stored filename")
+        return v
+
+    @model_validator(mode="after")
+    def _has_input(self) -> "PostRequest":
+        if not self.website:
+            # A link pasted into the topic or text means "write a post about this website".
+            # A link in a script is read too; the script itself is kept exactly as written.
+            link = find_url(self.topic, self.text, self.script)
+            if link:
+                self.website = link
+                if self.topic and link in self.topic:
+                    # "https://site.com write an overview" is an instruction, not a topic name: keep the
+                    # words as notes for the writer and let the topic come from the website itself.
+                    notes = self.topic.replace(link, " ").strip(" ,.-:")
+                    self.topic = None
+                    if notes and not self.script:
+                        self.text = f"{self.text}\n\n{notes}" if self.text else notes
+        if not any([self.topic, self.script, self.text, self.website, self.uploaded_image]):
+            raise ValueError("Provide at least one of: topic, script, text, website or image")
+        if self.script and self.text:
+            raise ValueError("Provide either a script or text, not both")
+        return self
+
+    @property
+    def input_type(self) -> InputType:
+        written = self.script or self.text
+        if self.script:
+            return InputType.SCRIPT
+        if self.website:
+            return InputType.WEBSITE
+        if written and self.uploaded_image:
+            return InputType.TEXT_AND_IMAGE
+        if written:
+            return InputType.TEXT
+        if self.uploaded_image and not self.topic:
+            return InputType.IMAGE
+        if self.uploaded_image and self.topic:
+            return InputType.TEXT_AND_IMAGE
+        return InputType.TOPIC

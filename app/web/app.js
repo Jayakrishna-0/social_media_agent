@@ -1,0 +1,1973 @@
+/* Social Post Studio: a small dependency-free client for the FastAPI backend.
+ * Everything from the server (AI captions, website content, errors) is inserted as text
+ * via h()/textContent, never as HTML.
+ */
+"use strict";
+
+const TZ = "Asia/Kolkata";
+const KEY_NAME = "sps_api_key";
+const PLATFORMS = {
+  linkedin: { label: "LinkedIn", badge: "in" },
+  whatsapp: { label: "WhatsApp", badge: "W" },
+  instagram: { label: "Instagram", badge: "IG" },
+  twitter: { label: "X (Twitter)", badge: "X" },
+};
+const STEPS = [
+  ["analysis", "Understanding your input"],
+  ["topic_selection", "Choosing a fresh angle"],
+  ["research", "Researching the web"],
+  ["content", "Writing the post"],
+  ["image", "Creating the image"],
+  ["video", "Making the video"],
+  ["captions", "Adapting for each platform"],
+  ["formatting", "Checking platform limits"],
+  ["publishing", "Publishing"],
+];
+const FREQUENCY = {
+  hourly: "Every hour",
+  every_6_hours: "Every 6 hours",
+  every_12_hours: "Every 12 hours",
+  daily: "Daily",
+  weekly: "Weekly",
+  custom: "Custom days",
+};
+const RUNNING = new Set(["PENDING", "RUNNING"]);
+
+/* ---------------------------------------------------------------- utilities */
+function h(tag, attrs, ...children) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (value === null || value === undefined || value === false) continue;
+    if (key === "class") el.className = value;
+    else if (key.startsWith("on") && typeof value === "function") el.addEventListener(key.slice(2), value);
+    else el.setAttribute(key, value === true ? "" : String(value));
+  }
+  for (const child of children.flat(Infinity)) {
+    if (child === null || child === undefined || child === false) continue;
+    el.append(child instanceof Node ? child : String(child));
+  }
+  return el;
+}
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const store = {
+  get(key) {
+    try { return sessionStorage.getItem(key) || localStorage.getItem(key); } catch { return null; }
+  },
+  set(key, value, remember) {
+    try {
+      sessionStorage.setItem(key, value);
+      if (remember) localStorage.setItem(key, value); else localStorage.removeItem(key);
+    } catch { /* storage unavailable: keep it in memory only */ }
+  },
+  clear(key) {
+    try { sessionStorage.removeItem(key); localStorage.removeItem(key); } catch { /* ignore */ }
+  },
+};
+
+const dateFmt = new Intl.DateTimeFormat("en-IN", { timeZone: TZ, day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" });
+function fmtDate(iso) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? "—" : `${dateFmt.format(d)} IST`;
+}
+// Server messages can end with an operator hint ("Run `python connect_apps.py x`"); users don't need it.
+function cleanMessage(text) {
+  return String(text || "").replace(/\s*Run `?python connect_apps\.py[^`.]*`?\.?/gi, "").trim();
+}
+
+function toast(message) {
+  const el = $("#toast");
+  el.textContent = message;
+  el.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { el.hidden = true; }, 3200);
+}
+
+function platformBadge(platform, extraClass = "") {
+  const p = PLATFORMS[platform] || { badge: "?", label: platform };
+  return h("span", { class: `platform-badge pf-${platform} ${extraClass}`.trim(), title: p.label, "aria-label": p.label }, p.badge);
+}
+
+function execBadge(status) {
+  const map = {
+    COMPLETED: ["badge-ok", "Published"],
+    PARTIALLY_COMPLETED: ["badge-warn", "Partly published"],
+    AWAITING_APPROVAL: ["badge-warn", "Needs approval"],
+    FAILED: ["badge-bad", "Failed"],
+    CANCELLED: ["badge-muted", "Cancelled"],
+    RUNNING: ["badge-info", "In progress"],
+    PENDING: ["badge-info", "Waiting"],
+    SCHEDULED: ["badge-info", "Scheduled"],
+  };
+  const [cls, label] = map[status] || ["badge-muted", status];
+  return h("span", { class: `badge ${cls}` }, label);
+}
+
+function destBadge(status) {
+  const map = {
+    PUBLISHED: ["badge-ok", "Published"],
+    FAILED: ["badge-bad", "Failed"],
+    UNSUPPORTED: ["badge-muted", "Not supported"],
+    SKIPPED: ["badge-muted", "Skipped"],
+    PENDING: ["badge-info", "Sending"],
+  };
+  const [cls, label] = map[status] || ["badge-muted", status];
+  return h("span", { class: `badge ${cls}` }, label);
+}
+
+function emptyState(title, text, action) {
+  return h("div", { class: "empty-state" }, h("strong", {}, title), h("span", {}, text), action ? h("div", { class: "preview-tools" }, action) : null);
+}
+
+/* ----------------------------------------------------------------------- API */
+let apiKey = store.get(KEY_NAME);
+
+class ApiError extends Error {
+  constructor(status, message, body = null) { super(message); this.status = status; this.body = body; }
+}
+
+function formatDetail(detail) {
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    return detail.map((d) => {
+      const field = (d.loc || []).filter((x) => x !== "body").join(" › ");
+      return field ? `${field}: ${d.msg}` : d.msg;
+    }).join("\n");
+  }
+  return "Something went wrong";
+}
+
+async function api(path, { method = "GET", json, form, raw = false } = {}) {
+  // The login cookie is sent automatically (same origin). X-Requested-With guards it against
+  // cross-site requests; X-API-Key is only sent by the admin (owner) login.
+  const headers = { "X-Requested-With": "fetch" };
+  if (apiKey) headers["X-API-Key"] = apiKey;
+  let body;
+  if (form) body = form;
+  else if (json !== undefined) { headers["Content-Type"] = "application/json"; body = JSON.stringify(json); }
+  let res;
+  try {
+    res = await fetch(path, { method, headers, body });
+  } catch {
+    throw new ApiError(0, "Cannot reach the server. Is it running?");
+  }
+  if (!res.ok) {
+    let message = `${res.status} ${res.statusText}`;
+    let errorBody = null;
+    try { errorBody = await res.json(); message = formatDetail(errorBody.detail); } catch { /* not JSON */ }
+    if (res.status === 401 && !path.startsWith("/api/auth/")) {
+      if (apiKey) { apiKey = null; store.clear(KEY_NAME); }
+      showLoggedOut("Please log in again.");
+    }
+    throw new ApiError(res.status, message, errorBody);
+  }
+  if (raw) return res;
+  return res.status === 204 ? null : res.json();
+}
+
+const imageCache = new Map();
+async function loadImage(imgEl, imagePath) {
+  // "generated_images/x.png" -> /api/media/generated_images/x.png, fetched with the API key.
+  const [folder, file] = String(imagePath || "").replace(/\\/g, "/").split("/").slice(-2);
+  if (!folder || !file) { imgEl.remove(); return; }
+  try {
+    if (!imageCache.has(imagePath)) {
+      const res = await api(`/api/media/${encodeURIComponent(folder)}/${encodeURIComponent(file)}`, { raw: true });
+      imageCache.set(imagePath, URL.createObjectURL(await res.blob()));
+    }
+    imgEl.src = imageCache.get(imagePath);
+  } catch {
+    imgEl.replaceWith(h("p", { class: "muted" }, "Image could not be loaded."));
+  }
+}
+
+/* ------------------------------------------------------------ login / account */
+let me = null;  // { user_id, email, is_owner } once logged in
+let signupMode = false;
+
+function showLoggedIn(user) {
+  me = user;
+  $("#account").hidden = false;
+  $("#account-email").textContent = user.is_owner ? "Admin (API key)" : user.email;
+  if ($("#key-dialog").open) $("#key-dialog").close();
+  $("#auth-page").hidden = true;
+  document.body.classList.remove("logged-out");
+}
+
+function showLoggedOut(message) {
+  me = null;
+  imageCache.clear();
+  $("#account").hidden = true;
+  openLoginDialog(message);
+}
+
+function setLoginMode(signup) {
+  signupMode = signup;
+  $("#login-title").textContent = signup ? "Create your account" : "Welcome back";
+  $("#login-intro").textContent = signup
+    ? "We'll email you a 6-digit code to confirm it's really you."
+    : "Log in to create posts and manage your connected accounts.";
+  $("#login-submit").textContent = signup ? "Create account" : "Log in";
+  $("#login-switch-text").textContent = signup ? "Already have an account?" : "New here?";
+  $("#login-switch").textContent = signup ? "Log in" : "Create an account";
+  $("#login-password").autocomplete = signup ? "new-password" : "current-password";
+  $("#login-forgot").hidden = signup;
+  $("#login-error").hidden = true;
+}
+
+// The login page replaces the whole app while nobody is logged in.
+function openLoginDialog(message) {
+  if (!verifyEmail) showAuthCard("login");
+  $("#login-error").hidden = !message;
+  $("#login-error").textContent = message || "";
+  if ($("#key-dialog").open) $("#key-dialog").close();
+  document.body.classList.add("logged-out");
+  $("#auth-page").hidden = false;
+  if (!verifyEmail) $("#login-email").focus();
+}
+
+async function checkSession() {
+  try {
+    showLoggedIn(await api("/api/auth/me"));
+    return true;
+  } catch {
+    if (apiKey) { apiKey = null; store.clear(KEY_NAME); }
+    showLoggedOut();
+    return false;
+  }
+}
+
+function setupLogin() {
+  $("#login-switch").addEventListener("click", () => setLoginMode(!signupMode));
+  $("#login-use-key").addEventListener("click", () => openKeyDialog());
+  $("#login-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const email = $("#login-email").value.trim();
+    const password = $("#login-password").value;
+    const error = $("#login-error");
+    if (!email || !password) { error.hidden = false; error.textContent = "Enter your email and password."; return; }
+    if (signupMode && password.length < 8) { error.hidden = false; error.textContent = "Use at least 8 characters for the password."; return; }
+    const button = $("#login-submit");
+    button.disabled = true;
+    try {
+      const result = await api(signupMode ? "/api/auth/signup" : "/api/auth/login", { method: "POST", json: { email, password } });
+      $("#login-password").value = "";
+      if (result && result.verification_required) { showVerify(result.email, result.detail); return; }
+      await finishLogin(signupMode ? "Account created" : "Logged in");
+    } catch (err) {
+      if (err.body && err.body.verification_required) {  // right password, email not verified yet
+        $("#login-password").value = "";
+        showVerify(err.body.email, err.message);
+        return;
+      }
+      error.hidden = false;
+      error.textContent = err.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+  setupVerify();
+  setupReset();
+  setupShowPassword();
+  // Log out asks first: a misclick should not end the session.
+  const logoutDialog = $("#logout-dialog");
+  $("#logout-button").addEventListener("click", () => {
+    $("#logout-text").textContent = me && me.is_owner
+      ? "You'll need the API key to log in as admin again."
+      : `You'll be signed out of ${me ? me.email : "your account"} on every device.`;
+    logoutDialog.showModal();
+    $("#logout-cancel").focus();  // the safe choice is the default
+  });
+  $("#logout-cancel").addEventListener("click", () => logoutDialog.close());
+  logoutDialog.addEventListener("click", (event) => { if (event.target === logoutDialog) logoutDialog.close(); });
+  $("#logout-confirm").addEventListener("click", async () => {
+    const button = $("#logout-confirm");
+    button.disabled = true;
+    try { if (!apiKey) await api("/api/auth/logout", { method: "POST" }); } catch { /* logged out anyway */ }
+    button.disabled = false;
+    logoutDialog.close();
+    apiKey = null;
+    store.clear(KEY_NAME);
+    hidePasswords();
+    setLoginMode(false);
+    showLoggedOut();
+  });
+}
+
+async function finishLogin(message) {
+  apiKey = null;
+  store.clear(KEY_NAME);
+  showLoggedIn(await api("/api/auth/me"));
+  toast(message);
+  await onboardIfNeeded();
+  route();
+  refreshAgentStatus();
+}
+
+let verifyEmail = null;
+
+/* The 6 code boxes (used by "verify email" and "forgot password"): typing moves forward, Backspace
+   moves back, arrows move, and pasting (or the phone's "fill code") spreads the digits over the boxes. */
+const otpBoxes = (group) => $$(".otp-box", group);
+const otpValue = (group) => otpBoxes(group).map((b) => b.value).join("");
+
+function setOtp(group, digits, from = 0) {
+  const boxes = otpBoxes(group);
+  if (from === 0) boxes.forEach((b) => { b.value = ""; });
+  [...digits].slice(0, boxes.length - from).forEach((d, i) => { boxes[from + i].value = d; });
+  boxes.forEach((b) => b.classList.toggle("filled", b.value !== ""));
+  group.classList.remove("invalid");
+}
+
+function otpInvalid(group) {
+  group.classList.remove("invalid");
+  void group.offsetWidth;  // restart the shake animation
+  group.classList.add("invalid");
+}
+
+function setupOtpBoxes(group, onComplete) {
+  const boxes = otpBoxes(group);
+  boxes.forEach((box, i) => {
+    box.addEventListener("focus", () => box.select());
+    box.addEventListener("input", () => {
+      const digits = box.value.replace(/\D/g, "");
+      if (digits.length > 1) {  // autofill or pasted into one box: spread the digits
+        setOtp(group, digits, digits.length >= boxes.length ? 0 : i);
+        boxes[Math.min(otpValue(group).length, boxes.length - 1)].focus();
+      } else {
+        box.value = digits;
+        box.classList.toggle("filled", digits !== "");
+        group.classList.remove("invalid");
+        if (digits && i < boxes.length - 1) boxes[i + 1].focus();
+      }
+      if (otpValue(group).length === boxes.length) onComplete();
+    });
+    box.addEventListener("keydown", (event) => {
+      if (event.key === "Backspace" && !box.value && i > 0) {
+        event.preventDefault();
+        boxes[i - 1].value = "";
+        boxes[i - 1].classList.remove("filled");
+        boxes[i - 1].focus();
+      } else if (event.key === "ArrowLeft" && i > 0) {
+        event.preventDefault();
+        boxes[i - 1].focus();
+      } else if (event.key === "ArrowRight" && i < boxes.length - 1) {
+        event.preventDefault();
+        boxes[i + 1].focus();
+      }
+    });
+    box.addEventListener("paste", (event) => {
+      const digits = (event.clipboardData?.getData("text") || "").replace(/\D/g, "");
+      if (!digits) return;
+      event.preventDefault();
+      setOtp(group, digits, digits.length >= boxes.length ? 0 : i);
+      const filled = otpValue(group).length;
+      boxes[Math.min(filled, boxes.length - 1)].focus();
+      if (filled === boxes.length) onComplete();
+    });
+  });
+}
+
+/* "send a new code (60s)" countdown, one timer per button */
+const cooldownTimers = new Map();
+function startResendCooldown(button, seconds) {
+  clearInterval(cooldownTimers.get(button));
+  let left = seconds;
+  const tick = () => {
+    button.disabled = left > 0;
+    button.textContent = left > 0 ? `send a new code (${left}s)` : "send a new code";
+    left -= 1;
+    if (left < -1) clearInterval(cooldownTimers.get(button));
+  };
+  tick();
+  cooldownTimers.set(button, setInterval(tick, 1000));
+}
+
+/* Show password tick boxes: data-for lists the password field ids they reveal. */
+function setupShowPassword() {
+  for (const box of $$(".show-pass")) {
+    box.addEventListener("change", () => {
+      for (const id of box.dataset.for.split(" ")) $(`#${id}`).type = box.checked ? "text" : "password";
+    });
+  }
+}
+
+function hidePasswords() {
+  for (const box of $$(".show-pass")) {
+    box.checked = false;
+    for (const id of box.dataset.for.split(" ")) $(`#${id}`).type = "password";
+  }
+}
+
+/* Which card the login page shows: "login" | "verify" | "reset" */
+function showAuthCard(name) {
+  $("#login-form").hidden = name !== "login";
+  $("#verify-form").hidden = name !== "verify";
+  $("#reset-form").hidden = name !== "reset";
+  document.body.classList.add("logged-out");
+  $("#auth-page").hidden = false;
+}
+
+/* ------------------------------------------------------ email verification (OTP) */
+function showVerify(email, message) {
+  verifyEmail = email;
+  showAuthCard("verify");
+  $("#verify-text").textContent = message || `We sent a 6-digit code to ${email}.`;
+  $("#verify-error").hidden = true;
+  setOtp($("#otp-boxes"), "");
+  startResendCooldown($("#verify-resend"), 60);
+  otpBoxes($("#otp-boxes"))[0].focus();
+}
+
+function hideVerify() {
+  verifyEmail = null;
+  clearInterval(cooldownTimers.get($("#verify-resend")));
+  showAuthCard("login");
+}
+
+function setupVerify() {
+  const group = $("#otp-boxes");
+  setupOtpBoxes(group, () => $("#verify-form").requestSubmit());
+  $("#verify-back").addEventListener("click", () => { hideVerify(); setLoginMode(false); $("#login-email").focus(); });
+  $("#verify-resend").addEventListener("click", async () => {
+    const error = $("#verify-error");
+    try {
+      await api("/api/auth/resend", { method: "POST", json: { email: verifyEmail } });
+      error.hidden = true;
+      setOtp(group, "");
+      otpBoxes(group)[0].focus();
+      toast("A new code is on its way");
+      startResendCooldown($("#verify-resend"), 60);
+    } catch (err) {
+      error.hidden = false;
+      error.textContent = err.message;
+      const wait = /Wait (\d+) seconds/.exec(err.message);
+      if (wait) startResendCooldown($("#verify-resend"), +wait[1]);
+    }
+  });
+  let busy = false;
+  $("#verify-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (busy) return;
+    const error = $("#verify-error");
+    const code = otpValue(group);
+    if (code.length !== 6) {
+      error.hidden = false;
+      error.textContent = "Enter all 6 digits from the email.";
+      otpBoxes(group)[code.length].focus();
+      return;
+    }
+    const button = $("#verify-submit");
+    busy = true;
+    button.disabled = true;
+    button.textContent = "Verifying…";
+    try {
+      await api("/api/auth/verify", { method: "POST", json: { email: verifyEmail, code } });
+      hideVerify();
+      await finishLogin("Email verified. Welcome!");
+    } catch (err) {
+      error.hidden = false;
+      error.textContent = err.message;
+      otpInvalid(group);
+      setOtp(group, "");
+      otpBoxes(group)[0].focus();
+    } finally {
+      busy = false;
+      button.disabled = false;
+      button.textContent = "Verify email";
+    }
+  });
+}
+
+/* ------------------------------------------------------------ forgot password */
+let resetEmail = null;  // set once the code was sent: step 2 (code + new password)
+
+function showReset(email) {
+  resetEmail = null;
+  showAuthCard("reset");
+  $("#reset-title").textContent = "Reset your password";
+  $("#reset-text").textContent = "Enter your account's email and we'll send you a 6-digit code.";
+  $("#reset-step-email").hidden = false;
+  $("#reset-step-code").hidden = true;
+  $("#reset-resend-row").hidden = true;
+  $("#reset-submit").textContent = "Send code";
+  $("#reset-error").hidden = true;
+  $("#reset-email").value = email || "";
+  $("#reset-email").focus();
+}
+
+function showResetCode(email) {
+  resetEmail = email;
+  $("#reset-title").textContent = "Choose a new password";
+  $("#reset-text").textContent = `If ${email} has an account, we sent it a 6-digit code. Enter it and your new password.`;
+  $("#reset-step-email").hidden = true;
+  $("#reset-step-code").hidden = false;
+  $("#reset-resend-row").hidden = false;
+  $("#reset-submit").textContent = "Save new password";
+  $("#reset-error").hidden = true;
+  $("#reset-password").value = "";
+  $("#reset-password2").value = "";
+  setOtp($("#reset-otp"), "");
+  startResendCooldown($("#reset-resend"), 60);
+  otpBoxes($("#reset-otp"))[0].focus();
+}
+
+function setupReset() {
+  const group = $("#reset-otp");
+  const error = $("#reset-error");
+  const fail = (message) => { error.hidden = false; error.textContent = message; };
+  // a full code moves on to the password field rather than submitting half a form
+  setupOtpBoxes(group, () => $("#reset-password").focus());
+  $("#login-forgot").addEventListener("click", () => showReset($("#login-email").value.trim()));
+  $("#reset-back").addEventListener("click", () => {
+    clearInterval(cooldownTimers.get($("#reset-resend")));
+    resetEmail = null;
+    hidePasswords();
+    showAuthCard("login");
+    setLoginMode(false);
+    $("#login-email").focus();
+  });
+  $("#reset-resend").addEventListener("click", async () => {
+    try {
+      await api("/api/auth/forgot", { method: "POST", json: { email: resetEmail } });
+      error.hidden = true;
+      setOtp(group, "");
+      otpBoxes(group)[0].focus();
+      toast("A new code is on its way");
+      startResendCooldown($("#reset-resend"), 60);
+    } catch (err) {
+      fail(err.message);
+      const wait = /Wait (\d+) seconds/.exec(err.message);
+      if (wait) startResendCooldown($("#reset-resend"), +wait[1]);
+    }
+  });
+  let busy = false;
+  $("#reset-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (busy) return;
+    const button = $("#reset-submit");
+    if (!resetEmail) {  // step 1: send the code
+      const email = $("#reset-email").value.trim();
+      if (!email || !email.includes("@")) { fail("Enter the email you signed up with."); return; }
+      busy = true;
+      button.disabled = true;
+      try {
+        await api("/api/auth/forgot", { method: "POST", json: { email } });
+        showResetCode(email);
+      } catch (err) {
+        fail(err.message);
+      } finally {
+        busy = false;
+        button.disabled = false;
+      }
+      return;
+    }
+    // step 2: code + new password
+    const code = otpValue(group);
+    const password = $("#reset-password").value;
+    if (code.length !== 6) { fail("Enter all 6 digits from the email."); otpBoxes(group)[code.length].focus(); return; }
+    if (password.length < 8) { fail("Use at least 8 characters for the new password."); $("#reset-password").focus(); return; }
+    if (password !== $("#reset-password2").value) { fail("The two passwords don't match."); $("#reset-password2").focus(); return; }
+    busy = true;
+    button.disabled = true;
+    button.textContent = "Saving…";
+    try {
+      await api("/api/auth/reset", { method: "POST", json: { email: resetEmail, code, password } });
+      clearInterval(cooldownTimers.get($("#reset-resend")));
+      resetEmail = null;
+      hidePasswords();
+      showAuthCard("login");
+      await finishLogin("Password changed. You're logged in.");
+    } catch (err) {
+      fail(err.message);
+      if (err.status === 400) {  // the code was wrong or expired
+        otpInvalid(group);
+        setOtp(group, "");
+        otpBoxes(group)[0].focus();
+      }
+    } finally {
+      busy = false;
+      button.disabled = false;
+      if (resetEmail) button.textContent = "Save new password";
+    }
+  });
+}
+
+/* ------------------------------------------------------- API key (admin login) */
+function openKeyDialog(message) {
+  const dialog = $("#key-dialog");
+  $("#key-error").hidden = !message;
+  $("#key-error").textContent = message || "";
+  $("#key-input").value = "";
+  if (!dialog.open) dialog.showModal();
+  $("#key-input").focus();
+}
+
+function setupKeyDialog() {
+  $("#key-dialog").addEventListener("cancel", () => { if (!me) openLoginDialog(); });
+  $("#key-back").addEventListener("click", () => { $("#key-dialog").close(); if (!me) openLoginDialog(); });
+  $("#key-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const value = $("#key-input").value.trim();
+    if (!value) return;
+    apiKey = value;
+    let user;
+    try {
+      user = await api("/api/auth/me");
+    } catch (err) {
+      apiKey = null;
+      $("#key-error").hidden = false;
+      $("#key-error").textContent = err.status === 401 ? "That key was not accepted." : err.message;
+      return;
+    }
+    store.set(KEY_NAME, value, $("#key-remember").checked);
+    showLoggedIn(user);
+    toast("Logged in as admin");
+    route();
+  });
+}
+
+/* --------------------------------------------------------------------- router */
+const loaders = { feed: loadFeed, queue: loadQueue, create: loadCreate, posts: loadPosts, schedules: loadSchedules,
+  brand: loadBrand, connections: loadConnections };
+
+function route() {
+  const name = (location.hash.replace("#", "") || "feed").split("?")[0];
+  const view = loaders[name] ? name : "feed";
+  for (const section of $$(".view")) section.hidden = section.id !== `view-${view}`;
+  for (const link of $$("[data-nav]")) link.classList.toggle("active", link.dataset.nav === view);
+  if (!me) { openLoginDialog(); return; }
+  loaders[view]();
+}
+
+/* ===================================================================== CREATE */
+const createState = { source: "topic", when: "once", busy: false };
+
+function setupCreate() {
+  const form = $("#create-form");
+
+  setupSourceDropdown();
+  for (const tab of $$("[data-when]")) {
+    tab.addEventListener("click", () => {
+      createState.when = tab.dataset.when;
+      for (const t of $$("[data-when]")) t.setAttribute("aria-selected", String(t === tab));
+      $("#repeat-panel").hidden = createState.when !== "repeat";
+      updateSubmitLabel();
+    });
+  }
+  for (const box of $$('input[name="platforms"]')) {
+    box.addEventListener("change", () => {
+      const wa = $('input[name="platforms"][value="whatsapp"]').checked;
+      $("#whatsapp-groups").hidden = !wa;
+      if (wa) loadGroupChoices();
+    });
+  }
+  for (const radio of $$('input[name="image_choice"]')) {
+    radio.addEventListener("change", () => { $("#upload-box").hidden = imageChoice() !== "upload"; });
+  }
+  for (const radio of $$('input[name="video_choice"]')) {
+    radio.addEventListener("change", () => { $("#video-box").hidden = videoChoice() !== "generate"; updateMediaMix(); });
+  }
+  for (const radio of $$('input[name="image_choice"]')) radio.addEventListener("change", updateMediaMix);
+  updateMediaMix();
+  $("#image-input").addEventListener("change", (event) => {
+    const file = event.target.files[0];
+    const preview = $("#upload-preview");
+    if (!file) { preview.hidden = true; $("#upload-label").textContent = "Click to choose an image"; return; }
+    preview.src = URL.createObjectURL(file);
+    preview.hidden = false;
+    $("#upload-label").textContent = `${file.name} · click to change`;
+  });
+  $('input[name="start_date"]').addEventListener("input", updateSubmitLabel);
+  form.addEventListener("submit", submitCreate);
+}
+
+function loadCreate() { /* the form keeps its state between visits */ }
+
+function setupSourceDropdown() {
+  const toggle = $("#source-toggle");
+  const menu = $("#source-menu");
+  const options = $$('#source-menu [role="option"]');
+
+  const open = () => {
+    menu.hidden = false;
+    toggle.setAttribute("aria-expanded", "true");
+    (options.find((o) => o.getAttribute("aria-selected") === "true") || options[0]).focus();
+  };
+  const close = (refocus = true) => {
+    menu.hidden = true;
+    toggle.setAttribute("aria-expanded", "false");
+    if (refocus) toggle.focus();
+  };
+  const choose = (option) => {
+    createState.source = option.dataset.source;
+    for (const o of options) o.setAttribute("aria-selected", String(o === option));
+    $("#source-icon").textContent = $(".option-icon", option).textContent;
+    $("#source-title").textContent = $("strong", option).textContent;
+    $("#source-desc").textContent = $("small", option).textContent;
+    for (const panel of $$(".source-panel")) panel.hidden = panel.dataset.panel !== createState.source;
+    close(false);
+    $(`.source-panel[data-panel="${createState.source}"] input, .source-panel[data-panel="${createState.source}"] textarea`)?.focus();
+  };
+
+  toggle.addEventListener("click", () => (menu.hidden ? open() : close()));
+  toggle.addEventListener("keydown", (event) => {
+    if (["ArrowDown", "ArrowUp"].includes(event.key)) { event.preventDefault(); open(); }
+  });
+  for (const option of options) {
+    option.addEventListener("click", () => choose(option));
+    option.addEventListener("keydown", (event) => {
+      const i = options.indexOf(option);
+      if (event.key === "ArrowDown") { event.preventDefault(); options[(i + 1) % options.length].focus(); }
+      else if (event.key === "ArrowUp") { event.preventDefault(); options[(i - 1 + options.length) % options.length].focus(); }
+      else if (event.key === "Enter" || event.key === " ") { event.preventDefault(); choose(option); }
+      else if (event.key === "Escape" || event.key === "Tab") close(event.key === "Escape");
+    });
+  }
+  document.addEventListener("click", (event) => {
+    if (!menu.hidden && !$("#source-dropdown").contains(event.target)) close(false);
+  });
+}
+
+function imageChoice() { return $('input[name="image_choice"]:checked').value; }
+
+const VIDEO_STYLES = [
+  ["social", "Social clip: Claude picks the format"],
+  ["capability_drop", "Capability drop (~24 s, “X can now…”)"],
+  ["use_case", "Use-case story (~25 s)"],
+  ["micro_loop", "Micro-loop (8 s, square, loops, no voice)"],
+  ["launch", "Launch film (headline scenes)"],
+];
+const VIDEO_VOICES = [
+  ["Charon", "Charon: informative, calm"],
+  ["Kore", "Kore: firm, confident"],
+  ["Puck", "Puck: upbeat"],
+  ["Aoede", "Aoede: breezy, friendly"],
+  ["Fenrir", "Fenrir: excitable, energetic"],
+  ["Leda", "Leda: youthful"],
+  ["Zephyr", "Zephyr: bright"],
+  ["Orus", "Orus: firm, steady"],
+  ["none", "No voice-over (sound effects only)"],
+];
+function videoChoice() { return $('input[name="video_choice"]:checked')?.value || "none"; }
+
+// "With an image too" only matters when both an image and a video are made.
+function updateMediaMix() {
+  $("#media-mix").hidden = !(videoChoice() === "generate" && imageChoice() !== "none");
+}
+
+function updateSubmitLabel() {
+  const later = createState.when === "repeat" && $('input[name="start_date"]').value;
+  $("#submit-button").textContent = createState.when === "once" ? "Create post" : later ? "Schedule posts" : "Post now and repeat";
+}
+
+async function loadGroupChoices() {
+  const list = $("#group-list");
+  list.replaceChildren(h("span", { class: "empty" }, "Loading groups…"));
+  try {
+    const groups = (await api("/api/whatsapp/groups/selected")).filter((g) => g.enabled);
+    if (!groups.length) {
+      list.replaceChildren(h("span", { class: "empty" }, "No groups selected yet. ", h("a", { href: "#connections" }, "Choose groups in Connections"), "."));
+      return;
+    }
+    list.replaceChildren(...groups.map((g) =>
+      h("label", { class: "chip-check" }, h("input", { type: "checkbox", name: "group", value: g.group_id, checked: true }), g.name)));
+  } catch (err) {
+    list.replaceChildren(h("span", { class: "empty" }, `Could not load groups: ${err.message}`));
+  }
+}
+
+function buildRequest() {
+  const form = $("#create-form");
+  const val = (name) => (form.elements[name]?.value || "").trim();
+  const data = new FormData();
+  const source = createState.source;
+
+  if (source === "topic") {
+    if (!val("topic")) throw new Error("Enter a topic.");
+    data.append("topic", val("topic"));
+  } else if (source === "website") {
+    if (!val("website")) throw new Error("Enter a website link or name.");
+    data.append("website", val("website"));
+    if (val("website_notes")) data.append("text", val("website_notes"));
+  } else if (source === "text") {
+    if (!val("text")) throw new Error("Paste the text the post should be based on.");
+    data.append("text", val("text"));
+  } else {
+    if (!val("script")) throw new Error("Paste your script.");
+    data.append("script", val("script"));
+  }
+
+  const platforms = $$('input[name="platforms"]:checked').map((b) => b.value);
+  if (!platforms.length) throw new Error("Choose at least one platform.");
+  platforms.forEach((p) => data.append("platforms", p));
+  if (platforms.includes("whatsapp")) {
+    $$('input[name="group"]:checked').forEach((g) => data.append("whatsapp_group_ids", g.value));
+  }
+
+  const choice = imageChoice();
+  if (choice === "none" && platforms.includes("instagram")) {
+    throw new Error("Instagram posts need an image. Choose Ad creative, Illustration or upload one.");
+  }
+  const prefs = {
+    tone: val("tone") || "professional",
+    language: val("language") || "English",
+    max_words: Number(val("max_words")) || 220,
+    emoji_level: val("emoji_level") || "minimal",
+    include_hashtags: form.elements.include_hashtags.checked,
+    image_mode: choice === "none" ? "none" : choice === "upload" ? "reuse_uploaded" : "generate",
+    image_style: choice === "illustration" ? "illustration" : "poster",
+    use_script_verbatim: source === "script" && form.elements.verbatim.checked,
+  };
+  if (videoChoice() === "generate") {
+    prefs.video_mode = "generate";
+    if (choice !== "none") prefs.media_mix = $('input[name="media_mix"]:checked')?.value || "both";
+    prefs.video_aspect = val("video_aspect") || "16x9";
+    prefs.video_max_seconds = Math.min(60, Math.max(10, Math.round(Number(val("video_max_seconds")) || 30)));
+    prefs.video_voice = val("video_voice") || "Charon";
+    prefs.video_style = val("video_style") || "social";
+    prefs.video_sfx = Boolean(form.elements.video_sfx?.checked);
+  }
+  prefs.post_style = val("post_style") || "promotional";
+  if (val("offer")) prefs.offer = val("offer");
+  if (val("audience")) prefs.audience = val("audience");
+  if (val("call_to_action")) prefs.call_to_action = val("call_to_action");
+  data.append("preferences", JSON.stringify(prefs));
+
+  if (choice === "upload") {
+    const file = $("#image-input").files[0];
+    if (!file) throw new Error("Choose an image to upload, or pick another image option.");
+    data.append("image", file);
+  }
+
+  if (form.elements.review.checked) data.append("review", "true");
+  if (createState.when === "repeat") {
+    data.append("recurrence", $('input[name="recurrence"]:checked').value);
+    if (val("start_date")) data.append("start_date", val("start_date"));
+    if (val("end_date")) data.append("end_date", val("end_date"));
+  }
+  return { data, platforms };
+}
+
+async function submitCreate(event) {
+  event.preventDefault();
+  if (createState.busy) return;
+  const errorBox = $("#form-error");
+  errorBox.hidden = true;
+  let request;
+  try {
+    request = buildRequest();
+  } catch (err) {
+    errorBox.textContent = err.message;
+    errorBox.hidden = false;
+    return;
+  }
+
+  setBusy(true);
+  try {
+    const res = await api("/api/posts/create?wait=false", { method: "POST", form: request.data, raw: true });
+    const body = await res.json();
+    if (body.status === "SCHEDULED") {
+      renderScheduledOnly(body);
+      return;
+    }
+    const record = await followExecution(body.execution_id);
+    if (record.status === "AWAITING_APPROVAL") {
+      renderApproval($("#result-body"), record);
+      toast("Your post is ready for review");
+      return;
+    }
+    let schedule = null;
+    if (createState.when === "repeat" && !RUNNING.has(record.status)) schedule = await findSchedule(record.execution_id);
+    renderResult($("#result-body"), record, { schedule, expectSchedule: createState.when === "repeat" });
+  } catch (err) {
+    errorBox.textContent = err.message;
+    errorBox.hidden = false;
+    showResultEmpty();
+  } finally {
+    setBusy(false);
+  }
+}
+
+function setBusy(busy) {
+  createState.busy = busy;
+  const button = $("#submit-button");
+  button.disabled = busy;
+  if (busy) button.replaceChildren(h("span", { class: "spinner", "aria-hidden": "true" }), "Working…");
+  else updateSubmitLabel();
+}
+
+function showResultEmpty() {
+  $("#result-empty").hidden = false;
+  $("#result-body").hidden = true;
+}
+
+async function followExecution(executionId) {
+  $("#result-empty").hidden = true;
+  const body = $("#result-body");
+  body.hidden = false;
+  const stepList = h("ol", { class: "steps" });
+  body.replaceChildren(h("div", { class: "card" },
+    h("div", { class: "card-head" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("h2", {}, "Creating your post…")),
+    stepList,
+    h("p", { class: "hint" }, videoChoice() === "generate"
+      ? "With a video this takes 3 to 6 minutes. You can leave this page; the post continues in the background."
+      : "This usually takes under a minute. You can leave this page; the post continues in the background.")));
+  for (;;) {
+    let status;
+    try {
+      status = await api(`/api/posts/status/${encodeURIComponent(executionId)}`);
+    } catch (err) {
+      if (err.status === 0) { await sleep(3000); continue; }
+      throw err;
+    }
+    renderSteps(stepList, status.steps || {});
+    if (!RUNNING.has(status.status)) break;
+    await sleep(1500);
+  }
+  return api(`/api/posts/${encodeURIComponent(executionId)}`);
+}
+
+function renderSteps(list, steps) {
+  list.replaceChildren(...STEPS.map(([key, label]) => {
+    const state = steps[key] || "PENDING";
+    const cls = { COMPLETED: "done", RUNNING: "running", FAILED: "failed", SKIPPED: "skipped" }[state] || "";
+    const mark = { COMPLETED: "✓", FAILED: "!", SKIPPED: "–" }[state] || "";
+    return h("li", { class: cls },
+      h("span", { class: "dot", "aria-hidden": "true" }, state === "RUNNING" ? h("span", { class: "spinner" }) : mark),
+      label, state === "SKIPPED" ? h("small", { class: "muted" }, " (skipped)") : null);
+  }));
+}
+
+async function findSchedule(executionId) {
+  // The schedule is created right after the first post is published.
+  for (let i = 0; i < 6; i++) {
+    const schedules = await api("/api/schedules");
+    const match = schedules.find((s) => s.source_execution_id === executionId);
+    if (match) return match;
+    await sleep(1000);
+  }
+  return null;
+}
+
+function renderScheduledOnly(body) {
+  $("#result-empty").hidden = true;
+  const box = $("#result-body");
+  box.hidden = false;
+  const s = body.schedule;
+  box.replaceChildren(h("div", { class: "card stack" },
+    h("div", { class: "banner banner-ok" }, h("div", {}, h("strong", {}, "Schedule created"), h("span", {}, "Nothing was published yet."))),
+    scheduleSummary(s),
+    h("a", { class: "btn btn-ghost", href: "#schedules" }, "View all schedules")));
+  toast("Schedule created");
+}
+
+/* ----------------------------------------------------------- result / detail */
+const CAPTION_FIELDS = { linkedin: "caption", whatsapp: "whatsapp_message", instagram: "instagram_caption", twitter: "twitter_text" };
+
+function summaryBanner(record) {
+  const results = record.destination_results || [];
+  const published = results.filter((r) => r.status === "PUBLISHED").length;
+  const counts = `${published} of ${results.length} destination${results.length === 1 ? "" : "s"}`;
+  if (record.status === "COMPLETED") return h("div", { class: "banner banner-ok" }, h("div", {}, h("strong", {}, "Published"), h("span", {}, `Live on ${counts}.`)));
+  if (record.status === "PARTIALLY_COMPLETED") return h("div", { class: "banner banner-warn" }, h("div", {}, h("strong", {}, "Partly published"), h("span", {}, `Published to ${counts}. See the details below.`)));
+  if (RUNNING.has(record.status)) return h("div", { class: "banner banner-info" }, h("div", {}, h("strong", {}, "Still working"), h("span", {}, "Refresh in a moment.")));
+  const reason = cleanMessage((record.errors || []).find((e) => !e.startsWith("No destination")) || record.errors?.[0]) || "The post could not be published.";
+  return h("div", { class: "banner banner-bad" }, h("div", {}, h("strong", {}, "Not published"), h("span", {}, reason)));
+}
+
+function destinationList(record) {
+  const results = record.destination_results || [];
+  if (!results.length) return null;
+  return h("div", {}, h("p", { class: "section-title" }, "Destinations"),
+    ...results.map((r) => h("div", { class: "dest" },
+      platformBadge(r.platform),
+      h("div", { class: "dest-main" },
+        h("strong", {}, r.target_name || PLATFORMS[r.platform]?.label || r.platform),
+        r.external_post_id ? h("small", {}, `Post id: ${r.external_post_id}`) : null,
+        r.error ? h("small", {}, cleanMessage(r.error)) : null),
+      destBadge(r.status))));
+}
+
+function captionPreview(record) {
+  const platforms = (record.platforms || []).filter((p) => record[CAPTION_FIELDS[p]]);
+  if (!platforms.length && !record.generated_content) return null;
+  const textBox = h("div", { class: "preview-text" });
+  const tabs = h("div", { class: "preview-tabs", role: "tablist" });
+  const tags = (record.hashtags || []).join(" ");
+  const show = (p) => {
+    const text = p ? record[CAPTION_FIELDS[p]] : record.generated_content;
+    textBox.textContent = tags && p !== "twitter" ? `${text}\n\n${tags}` : text;
+    for (const b of tabs.children) b.setAttribute("aria-selected", String(b.dataset.p === (p || "")));
+  };
+  for (const p of platforms) tabs.append(h("button", { type: "button", role: "tab", "data-p": p, onclick: () => show(p) }, PLATFORMS[p].label));
+  if (!platforms.length) tabs.append(h("button", { type: "button", role: "tab", "data-p": "", onclick: () => show(null) }, "Post"));
+  show(platforms[0] || null);
+  const copy = h("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: async () => {
+    try { await navigator.clipboard.writeText(textBox.textContent); toast("Copied"); } catch { toast("Copy is not available here"); }
+  } }, "Copy text");
+  return h("div", {}, h("p", { class: "section-title" }, "Preview"), tabs, textBox, h("div", { class: "preview-tools" }, copy));
+}
+
+function detailsList(record) {
+  const rows = [
+    ["Topic", record.original_topic],
+    ["Angle", record.content_angle],
+    ["Website", record.website_url],
+    ["Created", fmtDate(record.created_at)],
+    ["Type", typeLabel(record.execution_type)],
+    ["Execution id", record.execution_id],
+  ].filter(([, v]) => v);
+  return h("div", {}, h("p", { class: "section-title" }, "Details"),
+    h("dl", { class: "kv" }, ...rows.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])));
+}
+
+function warningsList(record) {
+  const warnings = [...new Set(record.warnings || [])];
+  if (!warnings.length) return null;
+  return h("details", {}, h("summary", { class: "muted" }, `${warnings.length} note${warnings.length === 1 ? "" : "s"}`),
+    h("ul", { class: "note-list" }, ...warnings.map((w) => h("li", {}, w))));
+}
+
+function imageBlock(record) {
+  if (!record.image_path) return null;
+  const img = h("img", { class: "post-image", alt: "Post image" });
+  loadImage(img, record.image_path);
+  const idea = record.image_concept ? h("p", { class: "hint" }, `Idea: ${record.image_concept}`) : null;
+  return h("div", {}, h("p", { class: "section-title" }, "Image"), img, idea);
+}
+
+/* --------------------------------------------------------------------- video */
+async function loadVideo(videoEl, videoPath, link = null) {
+  // Same as images: fetched with the API key, then played from a blob: URL.
+  const file = String(videoPath || "").replace(/\\/g, "/").split("/").pop();
+  if (!file) { videoEl.remove(); link?.remove(); return; }
+  try {
+    if (!imageCache.has(videoPath)) {
+      const res = await api(`/api/media/generated_videos/${encodeURIComponent(file)}`, { raw: true });
+      imageCache.set(videoPath, URL.createObjectURL(await res.blob()));
+    }
+    videoEl.src = imageCache.get(videoPath);
+    if (link) { link.href = imageCache.get(videoPath); link.hidden = false; }
+  } catch {
+    videoEl.replaceWith(h("p", { class: "muted" }, "Video could not be loaded."));
+    link?.remove();
+  }
+}
+
+function videoInfo(record) {
+  // the player, a download link, the video's summary and the claims to check
+  const claims = record.video_claims_needing_check || [];
+  const file = String(record.video_path).replace(/\\/g, "/").split("/").pop();
+  const player = h("video", { class: "post-video", controls: "", playsinline: "", preload: "metadata" });
+  const download = h("a", { class: "btn btn-ghost btn-sm", download: file, hidden: true }, "Download video");
+  loadVideo(player, record.video_path, download);
+  return h("div", {}, h("p", { class: "section-title" }, "Video"), player,
+    record.video_summary ? h("p", { class: "hint" }, record.video_summary) : null,
+    h("div", { class: "preview-tools" }, download),
+    claims.length ? h("div", { class: "banner banner-warn video-check" }, h("div", {}, h("strong", {}, "Check these claims"),
+      h("ul", { class: "note-list" }, ...claims.map((c) => h("li", {}, c))))) : null);
+}
+
+function durationInput(value = 30) {
+  return h("label", { class: "duration-field" },
+    h("input", { type: "number", min: "10", max: "60", step: "1", value: String(value), inputmode: "numeric", "aria-label": "Video duration in seconds" }),
+    h("span", {}, "seconds"));
+}
+
+function readDuration(input) {
+  const n = Math.round(Number(input.value));
+  return Number.isFinite(n) ? Math.min(60, Math.max(10, n)) : 30;
+}
+
+/* "Generate video": the only part of the app that uses Claude Code (text and images use OpenAI). */
+function videoSection(record) {
+  const slot = h("div", { class: "video-section" });
+  fillVideoSection(slot, record);
+  return slot;
+}
+
+function fillVideoSection(slot, record) {
+  const id = record.execution_id;
+  if (record.video_status === "RUNNING") {
+    slot.replaceChildren(h("div", {}, h("p", { class: "section-title" }, "Video"),
+      h("div", { class: "banner banner-info" }, h("span", { class: "spinner", "aria-hidden": "true" }),
+        h("div", {}, h("strong", {}, "Claude Code is making the video"),
+          h("span", {}, "Usually 3 to 6 minutes. You can leave this page; it keeps going in the background.")))));
+    pollVideo(slot, id);
+    return;
+  }
+  if (record.video_path) {
+    const block = videoInfo(record);
+    const note = record.status === "AWAITING_APPROVAL"
+      ? h("p", { class: "hint" }, "The video goes out with the post when you approve it: as a video post on LinkedIn and X, a Reel on Instagram and a video message on WhatsApp.")
+      : null;
+    slot.replaceChildren(...[block, note].filter(Boolean));
+    return;
+  }
+  if (!record.generated_content || RUNNING.has(record.status) || record.status === "CANCELLED") {
+    slot.replaceChildren();
+    return;
+  }
+  const aspect = h("select", { "aria-label": "Video shape" },
+    h("option", { value: "16x9" }, "Landscape 16:9"),
+    h("option", { value: "1x1" }, "Square 1:1"),
+    h("option", { value: "9x16" }, "Vertical 9:16"));
+  const length = durationInput(30);
+  const sfxBox = h("input", { type: "checkbox", "aria-label": "Sound effects" });
+  const sfx = h("label", { class: "check" }, sfxBox, " Sound effects");
+  const style = h("select", { "aria-label": "Video style" },
+    ...VIDEO_STYLES.map(([value, label], i) => h("option", { value, selected: i === 0 }, label)));
+  const voice = h("select", { "aria-label": "Voice-over" },
+    ...VIDEO_VOICES.map(([value, label], i) => h("option", { value, selected: i === 0 }, label)));
+  const error = h("div", { class: "form-error", role: "alert", hidden: true });
+  const button = h("button", { type: "button", class: "btn btn-ghost" }, "Generate video");
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    button.replaceChildren(h("span", { class: "spinner", "aria-hidden": "true" }), "Starting…");
+    try {
+      const started = await api(`/api/posts/${encodeURIComponent(id)}/video`, {
+        method: "POST", json: { aspect: aspect.value, max_seconds: readDuration($("input", length)), voice: voice.value, style: style.value, sfx: sfxBox.checked },
+      });
+      toast("Video started");
+      fillVideoSection(slot, { ...record, ...started, video_status: "RUNNING" });
+    } catch (err) {
+      error.textContent = err.message;
+      error.hidden = false;
+      button.disabled = false;
+      button.textContent = "Generate video";
+    }
+  });
+  const published = record.status !== "AWAITING_APPROVAL";
+  slot.replaceChildren(h("div", {}, h("p", { class: "section-title" }, "Video"),
+    h("p", { class: "hint" }, published
+      ? "Make a motion-graphics video of this post with Claude Code. The post is no longer waiting for review, so the video is saved here, not posted."
+      : "Make a motion-graphics video of this post with Claude Code. It is added to the post before you approve."),
+    h("div", { class: "video-actions" }, style, aspect, length, voice, sfx, button),
+    error));
+}
+
+async function pollVideo(slot, id) {
+  while (slot.isConnected) {
+    await sleep(5000);
+    if (!slot.isConnected) return;
+    let record;
+    try { record = await api(`/api/posts/${encodeURIComponent(id)}`); } catch { continue; }
+    if (record.video_status !== "RUNNING") {
+      const view = slot.closest("[data-view]");
+      if (record.video_status === "GENERATED" && view?.__rerender) view.__rerender(record);
+      else fillVideoSection(slot, record);
+      if (record.video_status === "GENERATED") toast("Video ready");
+      else {
+        const reason = (record.warnings || []).filter((w) => /video/i.test(w)).pop();
+        slot.prepend(h("div", { class: "banner banner-warn" }, h("div", {}, h("strong", {}, "The video could not be made"),
+          h("span", {}, reason || "See the post's notes for details."))));
+      }
+      return;
+    }
+  }
+}
+
+function renderResult(container, record, { schedule = null, expectSchedule = false, quiet = false } = {}) {
+  const parts = [summaryBanner(record)];
+  if (schedule) parts.push(h("div", { class: "banner banner-info" }, h("div", {}, h("strong", {}, "Repeating"), scheduleSummary(schedule))));
+  else if (expectSchedule && ["COMPLETED", "PARTIALLY_COMPLETED"].includes(record.status)) {
+    parts.push(h("div", { class: "banner banner-info" }, h("div", {}, h("strong", {}, "Schedule"), h("span", {}, "Being set up. Check the Schedules page in a moment."))));
+  }
+  parts.push(imageBlock(record), videoSection(record), destinationList(record), captionPreview(record), detailsList(record), warningsList(record));
+  const card = h("div", { class: "card", "data-view": "" }, ...parts.filter(Boolean));
+  card.__rerender = (fresh) => renderResult(container, fresh, { schedule, quiet: true });
+  container.replaceChildren(card);
+  container.hidden = false;
+  if (!quiet) toast(record.status === "COMPLETED" ? "Post published" : record.status === "FAILED" ? "Post not published" : "Done");
+}
+
+/* ------------------------------------------------------------ review/approve */
+function approvalPreview(payloads) {
+  const ready = Object.keys(PLATFORMS).filter((p) => payloads[p]?.text);
+  if (!ready.length) return null;
+  const textBox = h("div", { class: "preview-text" });
+  const tabs = h("div", { class: "preview-tabs", role: "tablist" });
+  const show = (p) => {
+    const groups = p === "whatsapp" ? payloads.whatsapp.group_ids?.length || 0 : null;
+    textBox.textContent = payloads[p].text;
+    if (groups !== null) textBox.append(h("p", { class: "muted" }, `\nGoes to ${groups} WhatsApp group${groups === 1 ? "" : "s"}.`));
+    for (const b of tabs.children) b.setAttribute("aria-selected", String(b.dataset.p === p));
+  };
+  for (const p of ready) tabs.append(h("button", { type: "button", role: "tab", "data-p": p, onclick: () => show(p) }, PLATFORMS[p].label));
+  show(ready[0]);
+  return h("div", {}, h("p", { class: "section-title" }, "Exactly what will be posted"), tabs, textBox);
+}
+
+function renderApproval(container, record, { onDone } = {}) {
+  const payloads = record.pending_payloads || {};
+  const skipped = Object.entries(payloads.rejected || {});
+  const approve = h("button", { type: "button", class: "btn btn-primary" }, "Approve & post");
+  const discard = h("button", { type: "button", class: "btn btn-danger" }, "Discard");
+  const error = h("div", { class: "form-error", role: "alert", hidden: true });
+
+  approve.addEventListener("click", async () => {
+    approve.disabled = discard.disabled = true;
+    approve.replaceChildren(h("span", { class: "spinner", "aria-hidden": "true" }), "Publishing…");
+    try {
+      const result = await api(`/api/posts/${encodeURIComponent(record.execution_id)}/approve`, { method: "POST" });
+      const full = await api(`/api/posts/${encodeURIComponent(record.execution_id)}`);
+      renderResult(container, full, { schedule: result.schedule });
+      onDone?.();
+    } catch (err) {
+      error.textContent = err.message;
+      error.hidden = false;
+      approve.disabled = discard.disabled = false;
+      approve.textContent = "Approve & post";
+    }
+  });
+  discard.addEventListener("click", async () => {
+    if (!confirm("Discard this post? Nothing will be published.")) return;
+    approve.disabled = discard.disabled = true;
+    try {
+      await api(`/api/posts/${encodeURIComponent(record.execution_id)}/discard`, { method: "POST" });
+      container.replaceChildren(h("div", { class: "card" },
+        h("div", { class: "banner banner-info" }, h("div", {}, h("strong", {}, "Post discarded"), h("span", {}, "Nothing was published.")))));
+      toast("Post discarded");
+      onDone?.();
+    } catch (err) {
+      error.textContent = err.message;
+      error.hidden = false;
+      approve.disabled = discard.disabled = false;
+    }
+  });
+
+  const card = h("div", { class: "card", "data-view": "" },
+    h("div", { class: "banner banner-warn" }, h("div", {},
+      h("strong", {}, "Ready for your review"),
+      h("span", {}, "Check the image and text below. Nothing has been posted yet."))),
+    record.pending_schedule ? h("p", { class: "hint" }, "Approving also starts the repeating schedule.") : null,
+    imageBlock(record),
+    videoSection(record),
+    approvalPreview(payloads),
+    skipped.length ? h("div", {}, h("p", { class: "section-title" }, "Won’t be posted"),
+      h("ul", { class: "skip-list" }, ...skipped.map(([p, reason]) => h("li", {}, `${PLATFORMS[p]?.label || p}: ${reason}`)))) : null,
+    error,
+    h("div", { class: "approve-actions" }, approve, discard));
+  card.__rerender = (fresh) => renderApproval(container, fresh, { onDone });
+  container.replaceChildren(card);
+  container.hidden = false;
+}
+
+/* =============================================================== BRAND + AGENT */
+const whenFmt = new Intl.DateTimeFormat("en-IN", { timeZone: TZ, weekday: "short", hour: "numeric", minute: "2-digit" });
+const timeFmt = new Intl.DateTimeFormat("en-IN", { timeZone: TZ, hour: "numeric", minute: "2-digit" });
+const dayKeyFmt = new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" });
+const dayNameFmt = new Intl.DateTimeFormat("en-IN", { timeZone: TZ, weekday: "long", day: "numeric", month: "short" });
+
+function dayLabel(iso) {
+  const key = dayKeyFmt.format(new Date(iso));
+  const today = dayKeyFmt.format(new Date());
+  const tomorrow = dayKeyFmt.format(new Date(Date.now() + 86400000));
+  if (key === today) return "Today";
+  if (key === tomorrow) return "Tomorrow";
+  return dayNameFmt.format(new Date(iso));
+}
+const whenLabel = (iso) => `${dayLabel(iso)}, ${timeFmt.format(new Date(iso))}`;
+const pillarOf = (r) => (r.original_topic || r.request_snapshot?.topic || "").replace(/^[^:]+:\s*/, "");
+
+function typeLabel(type) {
+  return { SCHEDULED: "Scheduled run", AGENT: "Agent post" }[type] || "One-time";
+}
+
+/* --- feed count in the navigation --- */
+async function refreshAgentStatus() {
+  try {
+    const status = await api("/api/agent/status");
+    const badge = $("#feed-count");
+    badge.textContent = status.feed_count;
+    badge.hidden = !status.feed_count;
+    return status;
+  } catch { return null; }
+}
+
+/* --- first login: set up the brand once --- */
+async function onboardIfNeeded() {
+  try {
+    const profile = await api("/api/brand");
+    if (!profile && !store.get("sps_onboarded_" + (me?.user_id || ""))) {
+      store.set("sps_onboarded_" + (me?.user_id || ""), "1", true);
+      location.hash = "#brand";
+    }
+  } catch { /* not important enough to block the app */ }
+}
+
+/* ------------------------------------------------------------------ brand page */
+const brandState = { profile: null, analysis: null };
+const splitLines = (text) => text.split("\n").map((s) => s.trim()).filter(Boolean);
+
+function setupBrand() {
+  $("#brand-analyze").addEventListener("click", analyzeBrand);
+  $("#brand-website").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); analyzeBrand(); } });
+  $("#brand-form").addEventListener("submit", saveBrand);
+  $("#ag-count").addEventListener("change", syncAgentTimes);
+}
+
+function syncAgentTimes() {
+  const n = +$("#ag-count").value;
+  $$("#ag-times input").forEach((input, i) => { input.hidden = i >= n; });
+}
+
+async function loadBrand() {
+  let profile = null;
+  try { profile = await api("/api/brand"); } catch (err) { toast(err.message); }
+  brandState.profile = profile;
+  brandState.analysis = null;
+  $("#brand-analyze-error").hidden = true;
+  $("#brand-title").textContent = profile ? "Your brand" : "Set up your brand";
+  $("#brand-analyze").textContent = profile ? "Read it again" : "Read my website";
+  if (profile) {
+    $("#brand-website").value = profile.website_url || "";
+    fillBrandForm(profile);
+    $("#brand-form").hidden = false;
+  } else {
+    $("#brand-form").hidden = true;
+    $("#brand-website").focus();
+  }
+}
+
+function fillBrandForm(p) {
+  $("#bf-name").value = p.name || "";
+  $("#bf-website").value = p.website_url || "";
+  $("#bf-product").value = p.product || "";
+  $("#bf-audience").value = p.audience || "";
+  $("#bf-voice").value = p.voice || "";
+  $("#bf-facts").value = (p.key_facts || []).join("\n");
+  $("#bf-pillars").value = (p.content_pillars || []).join("\n");
+  $("#bf-competitors").value = (p.competitors || []).join(", ");
+  $("#bf-avoid").value = p.avoid || "";
+  $("#bf-use").checked = p.use_in_posts !== false;
+  const a = p.agent || {};
+  $("#ag-enabled").checked = !!a.enabled;
+  $("#ag-auto").checked = !!a.auto_post;
+  $("#ag-count").value = String(a.posts_per_day || 1);
+  const times = a.post_times || ["10:00"];
+  $$("#ag-times input").forEach((input, i) => { if (times[i]) input.value = times[i]; });
+  for (const box of $$("#ag-platforms input")) box.checked = (a.platforms || ["linkedin"]).includes(box.value);
+  $("#ag-image").value = a.image_mode === "none" ? "none" : "auto";
+  $("#ag-generate").value = a.generate_at || "20:00";
+  const tz = a.timezone || TZ;
+  $("#ag-tz").textContent = `Times are in ${tz === "Asia/Kolkata" ? "Indian time (Asia/Kolkata)" : tz}.`;
+  syncAgentTimes();
+}
+
+function readBrandForm() {
+  const count = +$("#ag-count").value;
+  return {
+    name: $("#bf-name").value.trim(),
+    website_url: $("#bf-website").value.trim() || null,
+    product: $("#bf-product").value.trim(),
+    audience: $("#bf-audience").value.trim(),
+    voice: $("#bf-voice").value.trim(),
+    key_facts: splitLines($("#bf-facts").value),
+    content_pillars: splitLines($("#bf-pillars").value),
+    competitors: $("#bf-competitors").value.split(",").map((s) => s.trim()).filter(Boolean),
+    avoid: $("#bf-avoid").value.trim(),
+    use_in_posts: $("#bf-use").checked,
+    agent: {
+      enabled: $("#ag-enabled").checked,
+      auto_post: $("#ag-auto").checked,
+      posts_per_day: count,
+      post_times: $$("#ag-times input").slice(0, count).map((i) => i.value).filter(Boolean),
+      platforms: $$("#ag-platforms input:checked").map((i) => i.value),
+      image_mode: $("#ag-image").value,
+      generate_at: $("#ag-generate").value || "20:00",
+      timezone: brandState.profile?.agent?.timezone || TZ,
+    },
+  };
+}
+
+async function analyzeBrand() {
+  const website = $("#brand-website").value.trim();
+  const error = $("#brand-analyze-error");
+  const button = $("#brand-analyze");
+  if (!website) { error.hidden = false; error.textContent = "Paste your website address first."; return; }
+  error.hidden = true;
+  button.disabled = true;
+  button.replaceChildren(h("span", { class: "spinner", "aria-hidden": "true" }), "Reading your website…");
+  try {
+    const result = await api("/api/brand/analyze", { method: "POST", json: { website } });
+    brandState.analysis = { theme_color: result.theme_color, logo_urls: result.logo_urls };
+    fillBrandForm(result.draft);
+    $("#brand-form").hidden = false;
+    $("#brand-website").value = result.draft.website_url || website;
+    toast("Done. Check the details, then save.");
+    $("#brand-form").scrollIntoView({ behavior: "smooth", block: "start" });
+  } catch (err) {
+    error.hidden = false;
+    error.textContent = err.message;
+  } finally {
+    button.disabled = false;
+    button.textContent = brandState.profile ? "Read it again" : "Read my website";
+  }
+}
+
+async function saveBrand(event) {
+  event.preventDefault();
+  const body = readBrandForm();
+  const error = $("#brand-error");
+  const fail = (m) => { error.hidden = false; error.textContent = m; };
+  if (!body.name) return fail("Give your brand a name.");
+  if (body.agent.enabled && !body.agent.platforms.length) return fail("Pick at least one place for the agent to post.");
+  if (brandState.analysis) Object.assign(body, brandState.analysis);
+  error.hidden = true;
+  const button = $("#brand-save");
+  button.disabled = true;
+  const firstTime = !brandState.profile;
+  try {
+    brandState.profile = await api("/api/brand", { method: "PUT", json: body });
+    brandState.analysis = null;
+    $("#brand-title").textContent = "Your brand";
+    toast(firstTime ? "Brand saved. Your posts now sound like you." : "Brand saved");
+    refreshAgentStatus();
+    if (firstTime) location.hash = "#feed";
+  } catch (err) {
+    fail(err.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+/* ------------------------------------------------------------------ feed */
+let feedTimer = null;
+let feedSignature = "";
+
+function setupFeed() {
+  $("#feed-make").addEventListener("click", async () => {
+    const button = $("#feed-make");
+    button.disabled = true;
+    try {
+      const made = await api("/api/agent/plan-now", { method: "POST" });
+      toast(`Making ${made.length} post${made.length === 1 ? "" : "s"}. They appear here as they're ready.`);
+      loadFeed();
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
+function feedBanner(status) {
+  const info = (title, text, action) => h("div", { class: "banner banner-info feed-banner" },
+    h("div", {}, h("strong", {}, title), h("span", {}, text), action ? h("div", { class: "banner-action" }, action) : null));
+  if (!status.has_brand) {
+    return info("Set up your brand first", "Paste your website once and the agent knows what to post about.",
+      h("a", { class: "btn btn-primary btn-sm", href: "#brand" }, "Set up my brand"));
+  }
+  if (status.making_posts) return info("Making your posts…", "Each one takes a minute or two. They appear below as they're ready.");
+  if (!status.enabled) {
+    return info("Daily posts are off", "Turn them on under Brand, or press “Make posts now” for a batch right away.",
+      h("a", { class: "btn btn-ghost btn-sm", href: "#brand" }, "Agent settings"));
+  }
+  if (status.auto_post) return info("Posting without review", "New posts go straight into your queue. Turn this off under Brand to review them here first.");
+  return status.next_run ? h("p", { class: "hint feed-banner" }, `Next batch is made ${whenLabel(status.next_run)}.`) : null;
+}
+
+async function loadFeed() {
+  clearTimeout(feedTimer);
+  const list = $("#feed-list");
+  let status, items;
+  try {
+    [status, items] = await Promise.all([api("/api/agent/status"), api("/api/agent/feed")]);
+  } catch (err) {
+    list.replaceChildren(emptyState("Could not load your feed", err.message));
+    return;
+  }
+  $("#feed-count").textContent = status.feed_count;
+  $("#feed-count").hidden = !status.feed_count;
+  $("#feed-status").replaceChildren(...[feedBanner(status)].filter(Boolean));
+  $("#feed-make").hidden = !status.has_brand;
+  const signature = items.map((i) => `${i.execution_id}:${i.status}`).join("|");
+  if (signature !== feedSignature || !list.children.length) {  // re-render only when something changed
+    feedSignature = signature;
+    list.replaceChildren(...(items.length ? items.map(feedCard)
+      : [emptyState("Your feed is empty", status.has_brand ? "New posts show up here for you to keep or skip." : "Set up your brand to get started.")]));
+  }
+  if (status.making_posts || items.some((i) => i.status !== "AWAITING_APPROVAL")) {
+    feedTimer = setTimeout(() => { if (location.hash === "#feed") loadFeed(); }, 4000);
+  }
+}
+
+function feedCard(r) {
+  const when = r.planned_for ? new Date(r.planned_for) : null;
+  const late = when && when < new Date();
+  const head = h("div", { class: "feed-when" },
+    h("span", {}, when ? (late ? "Its time has passed" : "Goes out ") : "", when && !late ? h("strong", {}, whenLabel(r.planned_for)) : null),
+    h("span", { class: "mini-badges" }, ...(r.platforms || []).map((p) => platformBadge(p))));
+  if (r.status !== "AWAITING_APPROVAL") {
+    return h("div", { class: "card feed-card", "data-id": r.execution_id }, head,
+      h("div", { class: "feed-making" }, h("span", { class: "spinner", "aria-hidden": "true" }),
+        h("span", {}, `Writing a post about “${pillarOf(r)}”…`)));
+  }
+  const card = h("div", { class: "card feed-card", "data-id": r.execution_id });
+  const skip = h("button", { type: "button", class: "btn btn-ghost" }, "Skip");
+  const keep = h("button", { type: "button", class: "btn btn-primary" }, late ? "Keep & post now" : "Keep");
+  const busy = (on) => { skip.disabled = keep.disabled = on; };
+  const leave = () => {
+    card.classList.add("leaving");
+    setTimeout(() => { card.remove(); if (!$("#feed-list").children.length) loadFeed(); }, 220);
+    feedSignature = "";
+    refreshAgentStatus();
+  };
+  keep.addEventListener("click", async () => {
+    busy(true);
+    keep.replaceChildren(h("span", { class: "spinner", "aria-hidden": "true" }), late ? "Posting…" : "Keeping…");
+    try {
+      const result = await api(`/api/agent/feed/${encodeURIComponent(r.execution_id)}/keep`, { method: "POST" });
+      toast(result.status === "AWAITING_APPROVAL" ? `Kept. Goes out ${whenLabel(result.planned_for)}.`
+        : result.status === "COMPLETED" ? "Posted" : "Posted, with problems: see Posts");
+      leave();
+    } catch (err) {
+      toast(err.message);
+      busy(false);
+      keep.textContent = late ? "Keep & post now" : "Keep";
+    }
+  });
+  skip.addEventListener("click", async () => {
+    busy(true);
+    try {
+      await api(`/api/agent/feed/${encodeURIComponent(r.execution_id)}/skip`, { method: "POST" });
+      toast("Skipped");
+      leave();
+    } catch (err) {
+      toast(err.message);
+      busy(false);
+    }
+  });
+  let image = null;
+  if (r.image_path) {
+    image = h("img", { class: "post-image", alt: "Post image" });
+    loadImage(image, r.image_path);
+  }
+  // Element.append() would print "null" for a missing part, so drop empty ones
+  card.append(...[head,
+    h("div", {}, h("p", { class: "feed-topic" }, pillarOf(r)), r.content_headline ? h("h3", {}, r.content_headline) : null),
+    image,
+    approvalPreview(r.pending_payloads || {}),
+    h("div", { class: "feed-actions" }, skip, keep)].filter(Boolean));
+  return card;
+}
+
+/* ------------------------------------------------------------------ queue */
+function setupQueue() {
+  $("#queue-refresh").addEventListener("click", loadQueue);
+}
+
+async function loadQueue() {
+  const list = $("#queue-list");
+  list.replaceChildren(h("p", { class: "muted" }, "Loading…"));
+  let items;
+  try { items = await api("/api/agent/queue?days=7"); } catch (err) {
+    list.replaceChildren(emptyState("Could not load the queue", err.message));
+    return;
+  }
+  if (!items.length) {
+    list.replaceChildren(emptyState("Nothing queued", "Posts you keep in your feed, and your repeating schedules, show up here.",
+      h("a", { class: "btn btn-primary btn-sm", href: "#feed" }, "Open my feed")));
+    return;
+  }
+  const days = new Map();
+  for (const item of items) {
+    const label = dayLabel(item.when);
+    if (!days.has(label)) days.set(label, []);
+    days.get(label).push(item);
+  }
+  list.replaceChildren(...[...days].map(([label, rows]) =>
+    h("section", { class: "queue-day" }, h("h2", {}, label), ...rows.map(queueRow))));
+}
+
+function queueRow(q) {
+  let thumb = h("span", { class: "queue-thumb", "aria-hidden": "true" });
+  if (q.image_path) {
+    thumb = h("img", { class: "queue-thumb", alt: "" });
+    loadImage(thumb, q.image_path);
+  }
+  const actions = h("div", { class: "queue-actions" });
+  if (q.kind === "agent") {
+    const postNow = h("button", { type: "button", class: "btn btn-ghost btn-sm" }, "Post now");
+    const back = h("button", { type: "button", class: "btn btn-ghost btn-sm" }, "Back to feed");
+    postNow.addEventListener("click", async () => {
+      if (!confirm("Post this now instead of at its time?")) return;
+      postNow.disabled = back.disabled = true;
+      try {
+        const r = await api(`/api/agent/queue/${encodeURIComponent(q.execution_id)}/post-now`, { method: "POST" });
+        toast(r.status === "COMPLETED" ? "Posted" : "Posted, with problems: see Posts");
+        loadQueue();
+      } catch (err) { toast(err.message); postNow.disabled = back.disabled = false; }
+    });
+    back.addEventListener("click", async () => {
+      postNow.disabled = back.disabled = true;
+      try {
+        await api(`/api/agent/queue/${encodeURIComponent(q.execution_id)}/unqueue`, { method: "POST" });
+        toast("Moved back to your feed");
+        refreshAgentStatus();
+        loadQueue();
+      } catch (err) { toast(err.message); postNow.disabled = back.disabled = false; }
+    });
+    actions.append(postNow, back);
+  } else {
+    actions.append(h("a", { class: "btn btn-ghost btn-sm", href: "#schedules" }, "Schedule"));
+  }
+  return h("div", { class: "queue-row" },
+    h("span", { class: "queue-time" }, timeFmt.format(new Date(q.when))),
+    thumb,
+    h("div", { class: "queue-main" },
+      h("strong", {}, q.title),
+      h("span", { class: "mini-badges" }, ...q.platforms.map((p) => platformBadge(p)),
+        h("span", { class: `badge ${q.kind === "agent" ? "badge-info" : "badge-muted"}` }, q.kind === "agent" ? "Kept post" : "Repeating"))),
+    actions);
+}
+
+/* ===================================================================== POSTS */
+const postsState = { offset: 0, limit: 15, scheduleId: null };
+
+function setupPosts() {
+  $("#filter-platform").addEventListener("change", () => { postsState.offset = 0; loadPosts(); });
+  $("#filter-status").addEventListener("change", () => { postsState.offset = 0; loadPosts(); });
+  $("#posts-refresh").addEventListener("click", loadPosts);
+}
+
+async function loadPosts() {
+  const list = $("#posts-list");
+  const params = new URLSearchParams({ limit: postsState.limit, offset: postsState.offset });
+  if ($("#filter-platform").value) params.set("platform", $("#filter-platform").value);
+  if ($("#filter-status").value) params.set("status", $("#filter-status").value);
+  if (postsState.scheduleId) params.set("schedule_id", postsState.scheduleId);
+  list.replaceChildren(h("p", { class: "muted" }, "Loading…"));
+  let page;
+  try {
+    page = await api(`/api/posts?${params}`);
+  } catch (err) {
+    list.replaceChildren(emptyState("Could not load posts", err.message));
+    return;
+  }
+  const filterNote = postsState.scheduleId
+    ? h("div", { class: "banner banner-info" }, h("div", {}, h("strong", {}, "Showing runs of one schedule"),
+      h("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: () => { postsState.scheduleId = null; loadPosts(); } }, "Show all posts")))
+    : null;
+  if (!page.items.length) {
+    list.replaceChildren(...[filterNote, emptyState("No posts yet", "Posts you create will show up here.", h("a", { class: "btn btn-primary btn-sm", href: "#create" }, "Create a post"))].filter(Boolean));
+    $("#posts-pager").replaceChildren();
+    return;
+  }
+  list.replaceChildren(...[filterNote, ...page.items.map(postItem)].filter(Boolean));
+  renderPager(page);
+}
+
+function postItem(item) {
+  return h("button", { type: "button", class: "item", onclick: () => openPostDetail(item.execution_id) },
+    h("div", { class: "item-main" },
+      h("div", { class: "item-title" }, item.original_topic || "Untitled post"),
+      h("div", { class: "item-sub" },
+        h("span", {}, fmtDate(item.created_at)),
+        h("span", {}, typeLabel(item.execution_type)))),
+    h("div", { class: "item-side" },
+      h("span", { class: "mini-badges" }, ...item.posts.map((p) => platformBadge(p.platform, p.status === "PUBLISHED" ? "" : "is-failed"))),
+      execBadge(item.status)));
+}
+
+function renderPager(page) {
+  const pager = $("#posts-pager");
+  const prev = h("button", { type: "button", class: "btn btn-ghost btn-sm", disabled: page.offset === 0,
+    onclick: () => { postsState.offset = Math.max(0, page.offset - page.limit); loadPosts(); } }, "← Newer");
+  const next = h("button", { type: "button", class: "btn btn-ghost btn-sm", disabled: page.offset + page.limit >= page.total,
+    onclick: () => { postsState.offset = page.offset + page.limit; loadPosts(); } }, "Older →");
+  pager.replaceChildren(...(page.total > page.limit ? [prev, h("span", { class: "muted" }, `${page.offset + 1}–${Math.min(page.total, page.offset + page.limit)} of ${page.total}`), next] : []));
+}
+
+async function openPostDetail(executionId) {
+  const dialog = $("#detail-dialog");
+  const body = $("#detail-body");
+  $("#detail-title").textContent = "Post";
+  body.replaceChildren(h("p", { class: "muted" }, "Loading…"));
+  dialog.showModal();
+  try {
+    const record = await api(`/api/posts/${encodeURIComponent(executionId)}`);
+    $("#detail-title").textContent = record.original_topic || "Post";
+    if (record.status === "AWAITING_APPROVAL") {
+      renderApproval(body, record, { onDone: loadPosts });
+      return;
+    }
+    const show = (rec) => {
+      const view = h("div", { class: "detail-grid", "data-view": "" },
+        h("div", { class: "stack" }, summaryBanner(rec), destinationList(rec), captionPreview(rec), warningsList(rec)),
+        h("div", { class: "stack" }, imageBlock(rec), videoSection(rec), detailsList(rec)));
+      view.__rerender = show;  // re-render in place once a video is ready (never reopens a closed dialog)
+      body.replaceChildren(view);
+    };
+    show(record);
+  } catch (err) {
+    body.replaceChildren(h("div", { class: "form-error" }, err.message));
+  }
+}
+
+/* ================================================================= SCHEDULES */
+function setupSchedules() {
+  $("#schedules-refresh").addEventListener("click", loadSchedules);
+}
+
+function frequencyLabel(s) {
+  const base = FREQUENCY[s.frequency] || s.frequency;
+  const times = (s.slots || []).map((x) => x.time).join(", ");
+  if (s.frequency === "daily") return `Daily at ${times}`;
+  if (s.frequency === "weekly" || s.frequency === "custom") return `${(s.weekdays || []).map((d) => d[0].toUpperCase() + d.slice(1)).join(", ")} at ${times}`;
+  return base;
+}
+
+function scheduleSummary(s) {
+  const next = s.next_execution || s.upcoming_runs?.[0];
+  return h("dl", { class: "kv" },
+    h("dt", {}, "Topic"), h("dd", {}, s.original_topic),
+    h("dt", {}, "Repeats"), h("dd", {}, frequencyLabel(s)),
+    h("dt", {}, "Next post"), h("dd", {}, next ? fmtDate(next) : "—"),
+    h("dt", {}, "Ends"), h("dd", {}, s.end_at || s.end_date ? fmtDate(s.end_at || `${s.end_date}T23:59:00+05:30`) : "No end date"),
+    h("dt", {}, "Platforms"), h("dd", {}, (s.platforms || []).map((p) => PLATFORMS[p]?.label || p).join(", ")));
+}
+
+async function loadSchedules() {
+  const list = $("#schedules-list");
+  list.replaceChildren(h("p", { class: "muted" }, "Loading…"));
+  let schedules;
+  try {
+    schedules = await api("/api/schedules");
+  } catch (err) {
+    list.replaceChildren(emptyState("Could not load schedules", err.message));
+    return;
+  }
+  if (!schedules.length) {
+    list.replaceChildren(emptyState("No schedules", "Choose “Repeat on a schedule” when creating a post.", h("a", { class: "btn btn-primary btn-sm", href: "#create" }, "Create a post")));
+    return;
+  }
+  list.replaceChildren(...schedules.map(scheduleItem));
+}
+
+function scheduleItem(s) {
+  const statusBadge = {
+    ACTIVE: h("span", { class: "badge badge-ok" }, "Active"),
+    PAUSED: h("span", { class: "badge badge-warn" }, "Paused"),
+    COMPLETED: h("span", { class: "badge badge-muted" }, "Finished"),
+  }[s.status] || h("span", { class: "badge badge-muted" }, s.status);
+  const act = async (fn, okMessage) => {
+    try { await fn(); toast(okMessage); loadSchedules(); } catch (err) { toast(err.message); }
+  };
+  const id = encodeURIComponent(s.schedule_id);
+  const actions = [];
+  if (s.status === "ACTIVE") actions.push(h("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: () => act(() => api(`/api/schedules/${id}/pause`, { method: "POST" }), "Schedule paused") }, "Pause"));
+  if (s.status === "PAUSED") actions.push(h("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: () => act(() => api(`/api/schedules/${id}/resume`, { method: "POST" }), "Schedule resumed") }, "Resume"));
+  actions.push(h("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: () => { postsState.scheduleId = s.schedule_id; postsState.offset = 0; location.hash = "#posts"; } }, "View posts"));
+  actions.push(h("button", { type: "button", class: "btn btn-danger btn-sm", onclick: () => {
+    if (confirm(`Delete the schedule for “${s.original_topic}”? Already published posts stay online.`)) act(() => api(`/api/schedules/${id}`, { method: "DELETE" }), "Schedule deleted");
+  } }, "Delete"));
+  const next = s.next_execution || s.upcoming_runs?.[0];
+  return h("div", { class: "item" },
+    h("div", { class: "item-main" },
+      h("div", { class: "item-title" }, s.original_topic),
+      h("div", { class: "item-sub" },
+        h("span", {}, frequencyLabel(s)),
+        h("span", {}, next && s.status === "ACTIVE" ? `Next: ${fmtDate(next)}` : ""),
+        h("span", {}, `${s.execution_count} post${s.execution_count === 1 ? "" : "s"} so far`),
+        h("span", {}, s.end_at || s.end_date ? `Ends ${fmtDate(s.end_at || `${s.end_date}T23:59:00+05:30`)}` : "No end date"),
+        s.preferences?.video_mode === "generate" ? h("span", {}, "With a video each run") : null)),
+    h("div", { class: "item-side" },
+      h("span", { class: "mini-badges" }, ...(s.platforms || []).map((p) => platformBadge(p))),
+      statusBadge,
+      h("span", { class: "item-actions" }, ...actions)));
+}
+
+/* =============================================================== CONNECTIONS */
+function setupConnections() {
+  $("#connections-refresh").addEventListener("click", () => loadConnections(true));
+  $("#discover-groups").addEventListener("click", () => loadGroups(true));
+}
+
+// refresh=false may be answered from the server's short per-user cache (cheap page loads).
+async function loadConnections(refresh = false) {
+  const grid = $("#connections-list");
+  grid.replaceChildren(h("p", { class: "muted" }, "Checking connections…"));
+  loadGroups(false);
+  let statuses;
+  try {
+    statuses = await api(`/api/connectors/status${refresh === true ? "?refresh=true" : ""}`);
+  } catch (err) {
+    grid.replaceChildren(emptyState("Could not check connections", err.message));
+    return;
+  }
+  grid.replaceChildren(...statuses.map(connectionCard));
+}
+
+function replaceCard(status) {
+  const old = $(`#connections-list [data-platform="${status.platform}"]`);
+  if (old) old.replaceWith(connectionCard(status));
+}
+
+async function connectPlatform(platform, button) {
+  const label = PLATFORMS[platform]?.label || platform;
+  // Open the tab now, while the click still counts as a user gesture, so popup blockers allow it.
+  const popup = window.open("", "_blank");
+  button.disabled = true;
+  button.textContent = "Connecting…";
+  let result;
+  try {
+    result = await api(`/api/connectors/${platform}/connect`, {
+      method: "POST", json: { callback_url: `${location.origin}${location.pathname}#connections` },
+    });
+  } catch (err) {
+    popup?.close();
+    toast(err.message);
+    button.disabled = false;
+    button.textContent = "Connect";
+    return;
+  }
+  if (!result.redirect_url) {  // test mode: connected immediately
+    popup?.close();
+    if (result.status) replaceCard(result.status);
+    toast(`${label} connected`);
+    return;
+  }
+  if (popup) popup.location.href = result.redirect_url;
+  else window.open(result.redirect_url, "_blank");
+  button.textContent = "Waiting for approval…";
+  // Poll until the account shows up (up to 5 minutes), checking only this app, and only while this
+  // tab is visible (the user is on the approval tab meanwhile; we check as soon as they come back).
+  const deadline = Date.now() + 5 * 60 * 1000;
+  while (Date.now() < deadline) {
+    await sleep(5000);
+    if (!button.isConnected || !me) return;  // the list was reloaded, or the user logged out
+    if (document.hidden) continue;
+    try {
+      const statuses = await api(`/api/connectors/status?platform=${platform}&refresh=true`);
+      const s = statuses.find((x) => x.platform === platform);
+      if (s && s.state === "CONNECTED") {
+        replaceCard(s);
+        toast(`${label} connected`);
+        if (platform === "whatsapp") loadGroups(false);
+        return;
+      }
+    } catch { /* keep waiting */ }
+  }
+  button.disabled = false;
+  button.textContent = "Connect";
+  toast(`${label} was not connected. Try again.`);
+}
+
+async function disconnectPlatform(platform, button) {
+  const label = PLATFORMS[platform]?.label || platform;
+  const groupsNote = platform === "whatsapp" ? " Your saved WhatsApp groups will be cleared too." : "";
+  if (!confirm(`Disconnect ${label}? Posts will not be published to ${label} until you connect it again.${groupsNote}`)) return;
+  button.disabled = true;
+  button.textContent = "Disconnecting…";
+  try {
+    replaceCard(await api(`/api/connectors/${platform}/disconnect`, { method: "POST" }));
+    toast(`${label} disconnected`);
+    if (platform === "whatsapp") loadGroups(false);
+  } catch (err) {
+    toast(err.message);
+    button.disabled = false;
+    button.textContent = "Disconnect";
+  }
+}
+
+function connectionCard(c) {
+  const state = {
+    CONNECTED: ["badge-ok", "Connected"],
+    NOT_CONNECTED: ["badge-muted", "Not connected"],
+    AUTH_FAILED: ["badge-bad", "Needs reconnecting"],
+    NOT_CONFIGURED: ["badge-warn", "Not configured"],
+    ERROR: ["badge-bad", "Error"],
+  }[c.state] || ["badge-muted", c.state];
+  const label = PLATFORMS[c.platform]?.label || c.platform;
+  const help = c.mode === "mock" ? "Test mode: nothing is really posted."
+    : {
+      NOT_CONNECTED: `No ${label} account is connected yet.`,
+      AUTH_FAILED: `The ${label} connection has expired. Reconnect the account.`,
+      NOT_CONFIGURED: "Publishing is not set up on the server yet.",
+      ERROR: "The connection could not be checked. Try again in a moment.",
+    }[c.state] || null;
+  let action = null;
+  if (c.state === "CONNECTED") {
+    action = h("button", { class: "btn btn-ghost btn-sm", type: "button" }, "Disconnect");
+    action.addEventListener("click", () => disconnectPlatform(c.platform, action));
+  } else if (c.state === "NOT_CONNECTED" || c.state === "AUTH_FAILED") {
+    action = h("button", { class: "btn btn-primary btn-sm", type: "button" }, c.state === "AUTH_FAILED" ? "Reconnect" : "Connect");
+    action.addEventListener("click", () => connectPlatform(c.platform, action));
+  }
+  return h("div", { class: "card conn", "data-platform": c.platform },
+    h("div", { class: "conn-top" }, platformBadge(c.platform), h("strong", {}, label), h("span", { class: `badge ${state[0]}` }, state[1])),
+    help ? h("p", {}, help) : null,
+    action ? h("div", { class: "conn-actions" }, action) : null);
+}
+
+async function loadGroups(refresh) {
+  const box = $("#groups-manage");
+  const button = $("#discover-groups");
+  box.replaceChildren(h("p", { class: "muted" }, refresh ? "Looking for groups…" : "Loading…"));
+  button.disabled = true;
+  try {
+    const result = await api(`/api/whatsapp/groups?refresh=${refresh}`);
+    if (!result.groups.length) {
+      box.replaceChildren(h("p", { class: "muted" }, result.message || (result.supported
+        ? "No groups found yet. Click “Find groups”."
+        : "Your WhatsApp connection does not support groups.")));
+      return;
+    }
+    box.replaceChildren(h("div", { class: "groups-table" }, ...result.groups.map(groupRow)));
+  } catch (err) {
+    box.replaceChildren(h("p", { class: "muted" }, err.message));
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function groupRow(g) {
+  const box = h("input", { type: "checkbox", checked: g.selected, disabled: !g.available });
+  box.addEventListener("change", async () => {
+    box.disabled = true;
+    try {
+      if (box.checked) await api("/api/whatsapp/groups/select", { method: "POST", json: { group_ids: [g.group_id] } });
+      else await api(`/api/whatsapp/groups/${encodeURIComponent(g.group_id)}`, { method: "DELETE" });
+      toast(box.checked ? `“${g.name}” will receive posts` : `“${g.name}” removed`);
+    } catch (err) {
+      box.checked = !box.checked;
+      toast(err.message);
+    } finally {
+      box.disabled = !g.available;
+    }
+  });
+  return h("label", { class: "group-row" }, box, h("span", {}, g.name, " ", h("small", {}, g.available ? "" : "(no longer found)")));
+}
+
+/* ====================================================================== boot */
+function setupDialogs() {
+  for (const btn of $$("[data-close]")) btn.addEventListener("click", () => btn.closest("dialog").close());
+  const detail = $("#detail-dialog");
+  detail.addEventListener("click", (event) => { if (event.target === detail) detail.close(); });
+}
+
+document.addEventListener("DOMContentLoaded", async () => {
+  setupLogin();
+  setupKeyDialog();
+  setupDialogs();
+  setupCreate();
+  setupPosts();
+  setupSchedules();
+  setupConnections();
+  updateSubmitLabel();
+  window.addEventListener("hashchange", () => { if (me) route(); });
+  setupBrand();
+  setupFeed();
+  setupQueue();
+  if (await checkSession()) {
+    await onboardIfNeeded();
+    route();
+    refreshAgentStatus();
+  }
+});

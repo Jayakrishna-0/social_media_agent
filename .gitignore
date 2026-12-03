@@ -1,0 +1,35 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Runtime data (keep the empty seed files)
+data/*.json.bak
+data/*.corrupt-*
+data/*.lock
+data/.*.tmp
+data/composio_downloads/
+uploads/*
+!uploads/.gitkeep
+generated_images/*
+!generated_images/.gitkeep
+logs/*
+!logs/.gitkeep
+generated_videos/
+video_runs/
+renderer/node_modules/
+
+# Private runtime data (recreated empty on start)
+data/*.json
+data/.session_secret
+
+# Private runtime data (recreated empty on start)
+data/*.json
+data/.session_secret

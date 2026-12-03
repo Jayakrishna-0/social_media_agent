@@ -1,0 +1,20 @@
+agno
+composio
+apscheduler<4
+fastapi
+uvicorn
+python-multipart
+pydantic
+pydantic-settings
+openai
+tavily-python
+httpx
+pillow
+filelock
+
+# Optional: local LLMs via Ollama (LLM_PROVIDER=ollama)
+# ollama
+
+# Video: Claude Code writes the film (also needs the `claude` CLI, Node and ffmpeg on PATH)
+claude-agent-sdk
+edge-tts>=7.0  # free fallback voice for videos when Gemini is unavailable

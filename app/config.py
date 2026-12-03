@@ -1,0 +1,246 @@
+"""Application configuration loaded from environment variables / .env.
+
+All secrets come from the environment. Nothing here has a hardcoded credential.
+"""
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Annotated, Literal, Optional, get_args
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from pydantic import Field, SecretStr, ValidationInfo, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=str(PROJECT_ROOT / ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # --- Application -------------------------------------------------------
+    app_name: str = "social-media-agent"
+    environment: Literal["development", "production", "test"] = "development"
+    log_level: str = "INFO"
+    api_key: Optional[SecretStr] = Field(default=None, description="X-API-Key required for /api routes")
+    allow_insecure_no_auth: bool = False
+    rate_limit_per_minute: int = 30
+    cors_origins: list[str] = Field(default_factory=list)
+
+    # --- Accounts / login ----------------------------------------------------
+    # Signs the login cookie. Blank = a random secret is generated once into data/.session_secret.
+    session_secret: Optional[SecretStr] = None
+    session_ttl_hours: int = 24 * 14
+    session_cookie_secure: bool = False  # set true when served over HTTPS (required in production)
+    allow_signup: bool = True
+    login_attempts_per_minute: int = 10
+    # Email verification: a 6-digit code (OTP) is emailed at sign-up; the account works only after it
+    # is entered. Gmail: SMTP_USERNAME = the Gmail address, SMTP_PASSWORD = a 16-character App Password
+    # (Google account > Security > 2-Step Verification > App passwords), not the normal password.
+    require_email_verification: bool = True
+    smtp_host: str = "smtp.gmail.com"
+    smtp_port: int = 587  # STARTTLS (465 = SSL from the start)
+    smtp_username: Optional[str] = None
+    smtp_password: Optional[SecretStr] = None
+    smtp_from: Optional[str] = None  # default: SMTP_USERNAME
+    smtp_from_name: str = "Social Post Studio"
+    smtp_timeout_seconds: float = 20.0
+    otp_ttl_minutes: int = 10
+    otp_max_attempts: int = 5  # wrong codes before the code stops working (a new one must be sent)
+    otp_resend_seconds: int = 60  # minimum wait between two codes for the same account
+    connect_actions_per_minute: int = 10  # connect/disconnect per user
+    # Connection status is cached per user for this long (the "Check again" button bypasses it).
+    connector_status_cache_seconds: int = 30
+    # At most this many Composio requests in flight across all users (stays under Composio's rate limit).
+    composio_max_concurrency: int = 16
+
+    # --- Paths -------------------------------------------------------------
+    data_dir: Path = PROJECT_ROOT / "data"
+    upload_dir: Path = PROJECT_ROOT / "uploads"
+    generated_images_dir: Path = PROJECT_ROOT / "generated_images"
+    generated_videos_dir: Path = PROJECT_ROOT / "generated_videos"
+    video_runs_dir: Path = PROJECT_ROOT / "video_runs"  # Claude Code's working folder per video
+    log_dir: Path = PROJECT_ROOT / "logs"
+
+    # --- LLM ---------------------------------------------------------------
+    llm_provider: Literal["openai", "ollama"] = "openai"
+    openai_api_key: Optional[SecretStr] = None
+    openai_base_url: Optional[str] = None
+    openai_model: str = "gpt-4.1-mini"
+    ollama_host: str = "http://localhost:11434"
+    ollama_model: str = "llama3.1"
+    llm_temperature: float = 0.7
+    llm_timeout_seconds: float = 90.0
+
+    # --- Claude Code (local CLI, used for videos) ----------------------------
+    claude_code_model: str = "claude-sonnet-5-5"
+    claude_code_cli_path: Optional[str] = None  # default: `claude` found on PATH
+    claude_code_timeout_seconds: float = 180.0
+
+    # --- Motion-graphics video (Claude Code writes a GSAP film, Node + ffmpeg render it) ----
+    video_enabled: bool = True
+    video_model: str = "claude-opus-5-5"
+    video_effort: Literal["low", "medium", "high", "xhigh", "max"] = "high"
+    video_max_turns: int = 60
+    video_max_budget_usd: float = 5.0  # the Claude Code session stops above this
+    video_timeout_seconds: float = 2400.0  # whole session, renders included
+    video_fps: int = 30
+    film_skill_dir: Path = Path.home() / ".claude" / "skills" / "saas-launch-motion"
+    # X / LinkedIn clip formats (capability drop, micro-loop, use-case story) on the same engine
+    social_skill_dir: Path = Path.home() / ".claude" / "skills" / "saas-social-posts"
+    video_style: str = "social"  # default style: social | capability_drop | micro_loop | use_case | launch
+    video_brand_font: str = "dm-sans"  # @fontsource-variable/<name>; blank = the template font
+    brand_dir: Path = PROJECT_ROOT / "config"  # brand.md + approved_claims.md, added to the video prompt
+    music_dir: Path = PROJECT_ROOT / "assets" / "music"  # licensed .mp3/.wav beds; empty = silent videos
+    icons_dir: Path = PROJECT_ROOT / "assets" / "icons"  # real app icons (SVG) the films may use
+    sfx_dir: Path = PROJECT_ROOT / "assets" / "sfx"  # UI sound effects (renderer/make_sfx.py builds the kit)
+    # Real product screenshots for the films: the post's website, else these pages when the post names the product
+    video_product_name: str = "Fyndo"
+    video_screenshot_urls: Annotated[list[str], NoDecode] = ["https://fyndo.ai"]
+    video_screenshots_per_page: int = 4
+    video_sfx: bool = False  # add sound effects by default (each video can still switch them on or off)
+    # Voice-over through the Gemini API (nothing runs or downloads locally).
+    gemini_api_key: Optional[SecretStr] = None
+    gemini_tts_model: str = "gemini-3.8-flash-tts"
+    video_voice: str = "Charon"  # Gemini prebuilt voice; "none" = no voice-over
+    video_tts_style: str = ""  # gemini-3.8 TTS reads any prefix aloud: leave empty unless the model supports "Say ...: text"
+    video_tts_timeout_seconds: float = 180.0
+    # Used automatically when Gemini fails (quota, network): Microsoft neural voices via edge-tts, free, no download
+    video_fallback_voice: str = "en-US-AndrewNeural"
+    video_fallback_voice_female: str = "en-US-AvaNeural"
+    renderer_script: Path = PROJECT_ROOT / "renderer" / "render_film.mjs"
+
+    # --- Image generation --------------------------------------------------
+    image_provider: Literal["openai", "none"] = "openai"
+    image_model: str = "gpt-image-2"
+    image_size: str = "1024x1024"
+    # gpt-image models: low | medium | high | auto. Cost rises steeply with quality; "medium" is the
+    # balance for ads (text and the real logo are composited/kept short). Use "high" only when needed.
+    image_quality: Literal["auto", "low", "medium", "high"] = "medium"
+    # Read the words on a generated image and regenerate once if one is misspelled (one small vision call).
+    image_text_check: bool = True
+    # --- Web search --------------------------------------------------------
+    search_provider: Literal["tavily", "serpapi", "none"] = "tavily"
+    tavily_api_key: Optional[SecretStr] = None
+    serpapi_api_key: Optional[SecretStr] = None
+    search_max_results: int = 5
+
+    # --- Connectors / Composio ---------------------------------------------
+    connector_mode: Literal["composio", "mock"] = "composio"
+    composio_api_key: Optional[SecretStr] = None
+    composio_user_id: str = "default"
+    # Pinned toolkit versions, e.g. "linkedin:20260924_00,whatsapp:20261023_00".
+    # Composio refuses manual execution against 'latest' unless explicitly allowed.
+    composio_toolkit_versions: str = ""
+    composio_allow_latest_toolkits: bool = False
+    composio_timeout_seconds: float = 60.0
+    linkedin_connected_account_id: Optional[str] = None
+    whatsapp_connected_account_id: Optional[str] = None
+    linkedin_auth_config_id: Optional[str] = None
+    whatsapp_auth_config_id: Optional[str] = None
+    # Action slugs are configuration, verified against the live schema at runtime.
+    linkedin_post_action: str = "LINKEDIN_CREATE_LINKED_IN_POST"
+    linkedin_profile_action: str = "LINKEDIN_GET_MY_INFO"
+    linkedin_upload_video_action: str = "LINKEDIN_UPLOAD_VIDEO"
+    linkedin_video_post_action: str = "LINKEDIN_CREATE_VIDEO_POST"
+    linkedin_get_videos_action: str = "LINKEDIN_GET_VIDEOS"
+    linkedin_author_urn: Optional[str] = None
+    linkedin_visibility: Literal["PUBLIC", "CONNECTIONS", "LOGGED_IN"] = "PUBLIC"
+    whatsapp_send_text_action: str = "WHATSAPP_SEND_MESSAGE"
+    whatsapp_send_media_action: str = "WHATSAPP_SEND_MEDIA"
+    whatsapp_list_groups_action: str = "WHATSAPP_LIST_GROUPS"
+    whatsapp_phone_numbers_action: str = "WHATSAPP_GET_PHONE_NUMBERS"
+    # Optional pins. Normally empty: the connected account, LinkedIn author and WhatsApp sender
+    # phone_number_id are discovered from Composio automatically.
+    whatsapp_phone_number_id: Optional[str] = None
+    # Instagram (Business/Creator accounts only; every post needs an image). Verified against the
+    # live Composio schemas (instagram 20261101_00): create a media container, then publish it.
+    instagram_connected_account_id: Optional[str] = None
+    instagram_auth_config_id: Optional[str] = None
+    instagram_create_media_action: str = "INSTAGRAM_POST_IG_USER_MEDIA"
+    instagram_publish_action: str = "INSTAGRAM_POST_IG_USER_MEDIA_PUBLISH"
+    instagram_user_info_action: str = "INSTAGRAM_GET_USER_INFO"
+    instagram_user_id: Optional[str] = None  # optional pin; discovered via INSTAGRAM_GET_USER_INFO
+    # Twitter / X (Composio has no managed OAuth for X: connect with your own X developer app).
+    twitter_connected_account_id: Optional[str] = None
+    twitter_auth_config_id: Optional[str] = None
+    twitter_post_action: str = "TWITTER_CREATION_OF_A_POST"
+    twitter_upload_media_action: str = "TWITTER_UPLOAD_MEDIA"
+    twitter_upload_video_action: str = "TWITTER_UPLOAD_LARGE_MEDIA"  # chunked upload: the one that takes MP4
+    twitter_media_status_action: str = "TWITTER_GET_MEDIA_UPLOAD_STATUS"
+    video_processing_timeout_seconds: float = 300.0  # wait for LinkedIn/X/Instagram to finish processing a video
+    twitter_max_chars: int = 280  # weighted length; raise for X Premium accounts
+    # Base URL under which generated_images/ and uploads/ are publicly reachable (needed
+    # for WhatsApp media sends that only accept a public link).
+    public_media_base_url: Optional[str] = None
+
+    # --- Scheduler ---------------------------------------------------------
+    default_timezone: str = "Asia/Kolkata"
+    scheduler_enabled: bool = True
+    scheduler_misfire_grace_seconds: int = 900
+    scheduler_overlap_wait_seconds: int = 1800
+
+    # --- Reliability -------------------------------------------------------
+    retry_max_attempts: int = 3
+    retry_base_delay_seconds: float = 1.0
+    retry_max_delay_seconds: float = 30.0
+    content_similarity_threshold: float = 0.55
+    angle_similarity_threshold: float = 0.6
+    max_content_regenerations: int = 2
+    history_lookback: int = 30
+
+    # --- Uploads -----------------------------------------------------------
+    max_upload_mb: int = 8
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def _blank_is_unset(cls, v, info: ValidationInfo):
+        """`KEY=` left blank in .env means "not set" for optional fields (keys, ids, pins)."""
+        if isinstance(v, str) and not v.strip():
+            field = cls.model_fields.get(info.field_name)
+            if field is not None and type(None) in get_args(field.annotation):
+                return None
+        return v
+
+    @field_validator("video_screenshot_urls", mode="before")
+    @classmethod
+    def _comma_list(cls, v):
+        """.env lists are plain comma-separated values: `A, B` (blank = empty list)."""
+        if isinstance(v, str):
+            return [part.strip() for part in v.split(",") if part.strip()]
+        return v
+
+    @field_validator("default_timezone")
+    @classmethod
+    def _valid_tz(cls, v: str) -> str:
+        try:
+            ZoneInfo(v)
+        except ZoneInfoNotFoundError as exc:
+            raise ValueError(f"Unknown timezone: {v}") from exc
+        return v
+
+    @property
+    def toolkit_versions(self) -> dict[str, str]:
+        versions: dict[str, str] = {}
+        for part in self.composio_toolkit_versions.split(","):
+            if ":" in part:
+                toolkit, version = part.split(":", 1)
+                versions[toolkit.strip().lower()] = version.strip()
+        return versions
+
+    @property
+    def max_upload_bytes(self) -> int:
+        return self.max_upload_mb * 1024 * 1024
+
+    def ensure_directories(self) -> None:
+        for path in (self.data_dir, self.upload_dir, self.generated_images_dir, self.generated_videos_dir, self.log_dir):
+            path.mkdir(parents=True, exist_ok=True)
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
