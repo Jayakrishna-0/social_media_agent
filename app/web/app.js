@@ -145,6 +145,7 @@ async function api(path, { method = "GET", json, form, raw = false } = {}) {
   // cross-site requests; X-API-Key is only sent by the admin (owner) login.
   const headers = { "X-Requested-With": "fetch" };
   if (apiKey) headers["X-API-Key"] = apiKey;
+  if (brandsState.current && !path.startsWith("/api/auth/")) headers["X-Brand-Id"] = brandsState.current;
   let body;
   if (form) body = form;
   else if (json !== undefined) { headers["Content-Type"] = "application/json"; body = JSON.stringify(json); }
@@ -158,6 +159,11 @@ async function api(path, { method = "GET", json, form, raw = false } = {}) {
     let message = `${res.status} ${res.statusText}`;
     let errorBody = null;
     try { errorBody = await res.json(); message = formatDetail(errorBody.detail); } catch { /* not JSON */ }
+    if (res.status === 404 && message === "Brand not found" && headers["X-Brand-Id"]) {
+      brandsState.current = null;  // deleted elsewhere: fall back to the first brand
+      store.clear(brandKey());
+      loadBrands();
+    }
     if (res.status === 401 && !path.startsWith("/api/auth/")) {
       if (apiKey) { apiKey = null; store.clear(KEY_NAME); }
       showLoggedOut("Please log in again.");
@@ -192,6 +198,7 @@ function showLoggedIn(user) {
   me = user;
   $("#account").hidden = false;
   $("#account-email").textContent = user.is_owner ? "Admin (API key)" : user.email;
+  $("#logout-button").title = `Logged in as ${user.is_owner ? "admin (API key)" : user.email}`;
   if ($("#key-dialog").open) $("#key-dialog").close();
   $("#auth-page").hidden = true;
   document.body.classList.remove("logged-out");
@@ -199,6 +206,8 @@ function showLoggedIn(user) {
 
 function showLoggedOut(message) {
   me = null;
+  brandsState.list = [];
+  brandsState.current = null;
   imageCache.clear();
   $("#account").hidden = true;
   openLoginDialog(message);
@@ -826,7 +835,7 @@ function buildRequest() {
     prefs.video_mode = "generate";
     if (choice !== "none") prefs.media_mix = $('input[name="media_mix"]:checked')?.value || "both";
     prefs.video_aspect = val("video_aspect") || "16x9";
-    prefs.video_max_seconds = Math.min(60, Math.max(10, Math.round(Number(val("video_max_seconds")) || 30)));
+    prefs.video_max_seconds = Math.min(60, Math.max(5, Math.round(Number(val("video_max_seconds")) || 5)));
     prefs.video_voice = val("video_voice") || "Charon";
     prefs.video_style = val("video_style") || "social";
     prefs.video_sfx = Boolean(form.elements.video_sfx?.checked);
@@ -1072,15 +1081,15 @@ function videoInfo(record) {
       h("ul", { class: "note-list" }, ...claims.map((c) => h("li", {}, c))))) : null);
 }
 
-function durationInput(value = 30) {
+function durationInput(value = 5) {
   return h("label", { class: "duration-field" },
-    h("input", { type: "number", min: "10", max: "60", step: "1", value: String(value), inputmode: "numeric", "aria-label": "Video duration in seconds" }),
+    h("input", { type: "number", min: "5", max: "60", step: "1", value: String(value), inputmode: "numeric", "aria-label": "Video duration in seconds" }),
     h("span", {}, "seconds"));
 }
 
 function readDuration(input) {
   const n = Math.round(Number(input.value));
-  return Number.isFinite(n) ? Math.min(60, Math.max(10, n)) : 30;
+  return Number.isFinite(n) && n > 0 ? Math.min(60, Math.max(5, n)) : 5;
 }
 
 /* "Generate video": the only part of the app that uses Claude Code (text and images use OpenAI). */
@@ -1116,7 +1125,7 @@ function fillVideoSection(slot, record) {
     h("option", { value: "16x9" }, "Landscape 16:9"),
     h("option", { value: "1x1" }, "Square 1:1"),
     h("option", { value: "9x16" }, "Vertical 9:16"));
-  const length = durationInput(30);
+  const length = durationInput(5);
   const sfxBox = h("input", { type: "checkbox", "aria-label": "Sound effects" });
   const sfx = h("label", { class: "check" }, sfxBox, " Sound effects");
   const style = h("select", { "aria-label": "Video style" },
@@ -1273,65 +1282,147 @@ function dayLabel(iso) {
 }
 const whenLabel = (iso) => `${dayLabel(iso)}, ${timeFmt.format(new Date(iso))}`;
 const pillarOf = (r) => (r.original_topic || r.request_snapshot?.topic || "").replace(/^[^:]+:\s*/, "");
+const pad2 = (n) => String(n).padStart(2, "0");
+// <input type="datetime-local"> works in the browser's local time
+const toLocalInput = (date) => `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}T${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+// ...except the "When?" fields (Create page, Feed), which are India time like the server's schedules
+const istParts = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit",
+  day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const toIstInput = (date) => {
+  const p = Object.fromEntries(istParts.formatToParts(date).map((x) => [x.type, x.value]));
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
+};
+// Same choices as the Create page's "Repeat on a schedule"
+const RECURRENCES = [["hourly", "Every hour"], ["every_6_hours", "Every 6 hours"], ["every_12_hours", "Every 12 hours"], ["daily", "Daily"]];
 
 function typeLabel(type) {
-  return { SCHEDULED: "Scheduled run", AGENT: "Agent post" }[type] || "One-time";
+  return { SCHEDULED: "Scheduled run", AGENT: "Feed post" }[type] || "One-time";
+}
+
+/* ------------------------------------------------------------------ brands (switcher) */
+const brandsState = { list: [], current: null };
+const brandKey = () => `sps_brand_${me?.user_id || ""}`;
+const brandById = (id) => brandsState.list.find((b) => b.brand_id === id) || null;
+const defaultBrand = () => brandsState.list.find((b) => b.is_default) || brandsState.list[0] || null;
+const brandOf = (record) => brandById(record.brand_id) || defaultBrand();
+const mention = (brand) => h("span", { class: "mention-inline" }, `@${brand ? brand.name : "brand"}`);
+
+async function loadBrands() {
+  try { brandsState.list = await api("/api/brands"); } catch { brandsState.list = []; }
+  const saved = store.get(brandKey());
+  const current = brandById(brandsState.current) || brandById(saved) || defaultBrand();
+  brandsState.current = current ? current.brand_id : null;
+  renderBrandSwitch();
+  return brandsState.list;
+}
+
+function renderBrandSwitch() {
+  const select = $("#brand-switch");
+  select.replaceChildren(...brandsState.list.map((b) => h("option", { value: b.brand_id }, `@${b.name}`)));
+  if (brandsState.current) select.value = brandsState.current;
+  $("#brand-switch-wrap").hidden = brandsState.list.length < 1;
+}
+
+function setCurrentBrand(id, { reload = true } = {}) {
+  if (!brandById(id) || id === brandsState.current) { renderBrandSwitch(); return; }
+  brandsState.current = id;
+  store.set(brandKey(), id, true);
+  renderBrandSwitch();
+  if (reload) {
+    feedSignature = "";
+    route();
+    refreshAgentStatus();
+    toast(`Switched to @${brandById(id).name}`);
+  }
+}
+
+function setupBrandSwitch() {
+  $("#brand-switch").addEventListener("change", (e) => setCurrentBrand(e.target.value));
 }
 
 /* --- feed count in the navigation --- */
 async function refreshAgentStatus() {
   try {
     const status = await api("/api/agent/status");
-    const badge = $("#feed-count");
-    badge.textContent = status.feed_count;
-    badge.hidden = !status.feed_count;
+    $("#feed-count").textContent = status.feed_count;
+    $("#feed-count").hidden = !status.feed_count;
     return status;
   } catch { return null; }
 }
 
-/* --- first login: set up the brand once --- */
+/* --- first login: add a brand once --- */
 async function onboardIfNeeded() {
-  try {
-    const profile = await api("/api/brand");
-    if (!profile && !store.get("sps_onboarded_" + (me?.user_id || ""))) {
-      store.set("sps_onboarded_" + (me?.user_id || ""), "1", true);
-      location.hash = "#brand";
-    }
-  } catch { /* not important enough to block the app */ }
+  const brands = await loadBrands();
+  if (!brands.length && !store.get(`sps_onboarded_${me?.user_id || ""}`)) {
+    store.set(`sps_onboarded_${me?.user_id || ""}`, "1", true);
+    location.hash = "#brand";
+  }
 }
 
-/* ------------------------------------------------------------------ brand page */
-const brandState = { profile: null, analysis: null };
+/* ------------------------------------------------------------------ brands page */
+const MAX_BRANDS = 3;  // keep in step with MAX_BRANDS in app/storage/brand_store.py
+const brandForm = { editing: null, analysis: null };  // editing: brand id, or null for a new brand
 const splitLines = (text) => text.split("\n").map((s) => s.trim()).filter(Boolean);
 
 function setupBrand() {
   $("#brand-analyze").addEventListener("click", analyzeBrand);
   $("#brand-website").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); analyzeBrand(); } });
   $("#brand-form").addEventListener("submit", saveBrand);
-  $("#ag-count").addEventListener("change", syncAgentTimes);
+  $("#brand-delete").addEventListener("click", deleteBrand);
 }
 
-function syncAgentTimes() {
-  const n = +$("#ag-count").value;
-  $$("#ag-times input").forEach((input, i) => { input.hidden = i >= n; });
+function renderBrandChips(justSaved = null) {
+  const chips = brandsState.list.map((b) => {
+    const chip = h("button", { type: "button", class: `mention${b.brand_id === brandForm.editing ? " active" : ""}${b.brand_id === justSaved ? " just-saved" : ""}`,
+      title: b.is_default ? "Your first brand" : "" }, h("span", { class: "at" }, "@"), b.name);
+    chip.addEventListener("click", () => editBrand(b.brand_id));
+    return chip;
+  });
+  const full = brandsState.list.length >= MAX_BRANDS;
+  const add = h("button", { type: "button", class: `mention add${brandForm.editing === null ? " active" : ""}`,
+    title: full ? `You can have up to ${MAX_BRANDS} brands` : "" }, "+ New brand");
+  add.disabled = full;
+  add.addEventListener("click", newBrand);
+  $("#brand-chips").replaceChildren(...chips, add);
 }
 
 async function loadBrand() {
-  let profile = null;
-  try { profile = await api("/api/brand"); } catch (err) { toast(err.message); }
-  brandState.profile = profile;
-  brandState.analysis = null;
+  await loadBrands();
+  if (!brandsState.list.length) { newBrand(); return; }
+  editBrand(brandById(brandForm.editing) ? brandForm.editing : brandsState.current);
+}
+
+function newBrand() {
+  brandForm.editing = null;
+  brandForm.analysis = null;
+  $("#brand-title").textContent = brandsState.list.length ? "Add a brand" : "Set up your first brand";
+  $("#brand-website-label").textContent = "The new brand's website";
+  $("#brand-analyze").textContent = "Read the website";
+  $("#brand-website").value = "";
+  fillBrandForm({ use_in_posts: true });
+  $("#brand-form").hidden = false;  // can also be filled in by hand
+  $("#brand-delete").hidden = true;
   $("#brand-analyze-error").hidden = true;
-  $("#brand-title").textContent = profile ? "Your brand" : "Set up your brand";
-  $("#brand-analyze").textContent = profile ? "Read it again" : "Read my website";
-  if (profile) {
-    $("#brand-website").value = profile.website_url || "";
-    fillBrandForm(profile);
-    $("#brand-form").hidden = false;
-  } else {
-    $("#brand-form").hidden = true;
-    $("#brand-website").focus();
-  }
+  $("#brand-error").hidden = true;
+  renderBrandChips();
+  $("#brand-website").focus();
+}
+
+function editBrand(id) {
+  const b = brandById(id);
+  if (!b) { newBrand(); return; }
+  brandForm.editing = id;
+  brandForm.analysis = null;
+  $("#brand-title").textContent = "Your brands";
+  $("#brand-website-label").textContent = `@${b.name}'s website`;
+  $("#brand-analyze").textContent = "Read it again";
+  $("#brand-website").value = b.website_url || "";
+  fillBrandForm(b);
+  $("#brand-form").hidden = false;
+  $("#brand-delete").hidden = !!b.is_default;
+  $("#brand-analyze-error").hidden = true;
+  $("#brand-error").hidden = true;
+  renderBrandChips();
 }
 
 function fillBrandForm(p) {
@@ -1345,22 +1436,9 @@ function fillBrandForm(p) {
   $("#bf-competitors").value = (p.competitors || []).join(", ");
   $("#bf-avoid").value = p.avoid || "";
   $("#bf-use").checked = p.use_in_posts !== false;
-  const a = p.agent || {};
-  $("#ag-enabled").checked = !!a.enabled;
-  $("#ag-auto").checked = !!a.auto_post;
-  $("#ag-count").value = String(a.posts_per_day || 1);
-  const times = a.post_times || ["10:00"];
-  $$("#ag-times input").forEach((input, i) => { if (times[i]) input.value = times[i]; });
-  for (const box of $$("#ag-platforms input")) box.checked = (a.platforms || ["linkedin"]).includes(box.value);
-  $("#ag-image").value = a.image_mode === "none" ? "none" : "auto";
-  $("#ag-generate").value = a.generate_at || "20:00";
-  const tz = a.timezone || TZ;
-  $("#ag-tz").textContent = `Times are in ${tz === "Asia/Kolkata" ? "Indian time (Asia/Kolkata)" : tz}.`;
-  syncAgentTimes();
 }
 
 function readBrandForm() {
-  const count = +$("#ag-count").value;
   return {
     name: $("#bf-name").value.trim(),
     website_url: $("#bf-website").value.trim() || null,
@@ -1372,16 +1450,6 @@ function readBrandForm() {
     competitors: $("#bf-competitors").value.split(",").map((s) => s.trim()).filter(Boolean),
     avoid: $("#bf-avoid").value.trim(),
     use_in_posts: $("#bf-use").checked,
-    agent: {
-      enabled: $("#ag-enabled").checked,
-      auto_post: $("#ag-auto").checked,
-      posts_per_day: count,
-      post_times: $$("#ag-times input").slice(0, count).map((i) => i.value).filter(Boolean),
-      platforms: $$("#ag-platforms input:checked").map((i) => i.value),
-      image_mode: $("#ag-image").value,
-      generate_at: $("#ag-generate").value || "20:00",
-      timezone: brandState.profile?.agent?.timezone || TZ,
-    },
   };
 }
 
@@ -1389,14 +1457,16 @@ async function analyzeBrand() {
   const website = $("#brand-website").value.trim();
   const error = $("#brand-analyze-error");
   const button = $("#brand-analyze");
-  if (!website) { error.hidden = false; error.textContent = "Paste your website address first."; return; }
+  if (!website) { error.hidden = false; error.textContent = "Paste the website address first."; return; }
   error.hidden = true;
   button.disabled = true;
-  button.replaceChildren(h("span", { class: "spinner", "aria-hidden": "true" }), "Reading your website…");
+  const label = button.textContent;
+  button.replaceChildren(h("span", { class: "spinner", "aria-hidden": "true" }), "Reading the website…");
   try {
-    const result = await api("/api/brand/analyze", { method: "POST", json: { website } });
-    brandState.analysis = { theme_color: result.theme_color, logo_urls: result.logo_urls };
-    fillBrandForm(result.draft);
+    const result = await api("/api/brands/analyze", { method: "POST", json: { website } });
+    brandForm.analysis = { theme_color: result.theme_color, logo_urls: result.logo_urls };
+    const keep = brandForm.editing ? { use_in_posts: brandById(brandForm.editing)?.use_in_posts, avoid: $("#bf-avoid").value } : {};
+    fillBrandForm({ ...result.draft, ...Object.fromEntries(Object.entries(keep).filter(([, v]) => v !== undefined)) });
     $("#brand-form").hidden = false;
     $("#brand-website").value = result.draft.website_url || website;
     toast("Done. Check the details, then save.");
@@ -1406,7 +1476,7 @@ async function analyzeBrand() {
     error.textContent = err.message;
   } finally {
     button.disabled = false;
-    button.textContent = brandState.profile ? "Read it again" : "Read my website";
+    button.textContent = label;
   }
 }
 
@@ -1414,67 +1484,158 @@ async function saveBrand(event) {
   event.preventDefault();
   const body = readBrandForm();
   const error = $("#brand-error");
-  const fail = (m) => { error.hidden = false; error.textContent = m; };
-  if (!body.name) return fail("Give your brand a name.");
-  if (body.agent.enabled && !body.agent.platforms.length) return fail("Pick at least one place for the agent to post.");
-  if (brandState.analysis) Object.assign(body, brandState.analysis);
+  if (!body.name) { error.hidden = false; error.textContent = "Give the brand a name."; return; }
+  if (brandForm.analysis) Object.assign(body, brandForm.analysis);
   error.hidden = true;
   const button = $("#brand-save");
   button.disabled = true;
-  const firstTime = !brandState.profile;
+  const creating = brandForm.editing === null;
+  const firstBrand = !brandsState.list.length;
   try {
-    brandState.profile = await api("/api/brand", { method: "PUT", json: body });
-    brandState.analysis = null;
-    $("#brand-title").textContent = "Your brand";
-    toast(firstTime ? "Brand saved. Your posts now sound like you." : "Brand saved");
-    refreshAgentStatus();
-    if (firstTime) location.hash = "#feed";
+    const saved = creating
+      ? await api("/api/brands", { method: "POST", json: body })
+      : await api(`/api/brands/${encodeURIComponent(brandForm.editing)}`, { method: "PUT", json: body });
+    brandForm.analysis = null;
+    brandForm.editing = saved.brand_id;
+    await loadBrands();
+    if (creating) setCurrentBrand(saved.brand_id, { reload: false });  // a new brand is usually the one to post for next
+    editBrand(saved.brand_id);
+    renderBrandChips(saved.brand_id);
+    toast(`@${saved.name} saved`);
+    if (firstBrand) location.hash = "#feed";
   } catch (err) {
-    fail(err.message);
+    error.hidden = false;
+    error.textContent = err.message;
   } finally {
     button.disabled = false;
   }
 }
 
-/* ------------------------------------------------------------------ feed */
+async function deleteBrand() {
+  const b = brandById(brandForm.editing);
+  if (!b || !confirm(`Delete @${b.name}? Its posts and schedules stay, but you can no longer switch to it.`)) return;
+  try {
+    await api(`/api/brands/${encodeURIComponent(b.brand_id)}`, { method: "DELETE" });
+    if (brandsState.current === b.brand_id) brandsState.current = null;
+    brandForm.editing = null;
+    await loadBrands();
+    toast(`@${b.name} deleted`);
+    loadBrand();
+  } catch (err) { toast(err.message); }
+}
+
+/* ------------------------------------------------------------------ feed: make posts */
+const genState = { media: "image" };
 let feedTimer = null;
 let feedSignature = "";
 
-function setupFeed() {
-  $("#feed-make").addEventListener("click", async () => {
-    const button = $("#feed-make");
-    button.disabled = true;
-    try {
-      const made = await api("/api/agent/plan-now", { method: "POST" });
-      toast(`Making ${made.length} post${made.length === 1 ? "" : "s"}. They appear here as they're ready.`);
-      loadFeed();
-    } catch (err) {
-      toast(err.message);
-    } finally {
-      button.disabled = false;
-    }
-  });
+function timeSlot(date) {
+  const input = h("input", { type: "datetime-local", value: toLocalInput(date), "aria-label": "Posting time" });
+  const remove = h("button", { type: "button", class: "icon-btn", "aria-label": "Remove this post", title: "Remove" }, "×");
+  const slot = h("div", { class: "time-slot" }, input, remove);
+  remove.addEventListener("click", () => { if ($$("#gen-times .time-slot").length > 1) slot.remove(); syncTimeButtons(); });
+  return slot;
 }
 
-function feedBanner(status) {
-  const info = (title, text, action) => h("div", { class: "banner banner-info feed-banner" },
-    h("div", {}, h("strong", {}, title), h("span", {}, text), action ? h("div", { class: "banner-action" }, action) : null));
-  if (!status.has_brand) {
-    return info("Set up your brand first", "Paste your website once and the agent knows what to post about.",
-      h("a", { class: "btn btn-primary btn-sm", href: "#brand" }, "Set up my brand"));
+function syncTimeButtons() {
+  const n = $$("#gen-times .time-slot").length;
+  $("#gen-add-time").hidden = n >= 3;
+  for (const b of $$("#gen-times .icon-btn")) b.hidden = n <= 1;
+}
+
+function resetTimes() {
+  const tomorrow = new Date();
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  tomorrow.setHours(10, 0, 0, 0);
+  $("#gen-times").replaceChildren(timeSlot(tomorrow));
+  syncTimeButtons();
+}
+
+function setupFeed() {
+  for (const b of $$("#gen-media button")) {
+    b.addEventListener("click", () => {
+      genState.media = b.dataset.media;
+      for (const x of $$("#gen-media button")) x.setAttribute("aria-selected", String(x === b));
+      updateGenHint();
+    });
   }
-  if (status.making_posts) return info("Making your posts…", "Each one takes a minute or two. They appear below as they're ready.");
-  if (!status.enabled) {
-    return info("Daily posts are off", "Turn them on under Brand, or press “Make posts now” for a batch right away.",
-      h("a", { class: "btn btn-ghost btn-sm", href: "#brand" }, "Agent settings"));
+  $("#gen-add-time").addEventListener("click", () => {
+    const slots = $$("#gen-times input");
+    const last = slots.length ? new Date(slots[slots.length - 1].value) : new Date();
+    $("#gen-times").append(timeSlot(new Date(last.getTime() + 4 * 3600000)));  // 4 hours after the last one
+    syncTimeButtons();
+  });
+  $("#gen-brand").addEventListener("change", (e) => setCurrentBrand(e.target.value));
+  for (const box of $$("#gen-platforms input")) box.addEventListener("change", updateGenHint);
+  $("#gen-video-style").addEventListener("change", updateGenHint);
+  $("#gen-form").addEventListener("submit", generatePosts);
+  resetTimes();
+}
+
+let videoAvailable = true;
+function updateGenHint() {
+  const makesVideo = ["video", "image_video"].includes(genState.media);
+  $("#gen-video-len").hidden = !makesVideo;
+  $("#gen-video-opts").hidden = !makesVideo;
+  // a micro-loop is a silent square loop: the voice-over choice does not apply
+  $("#gen-video-voice").disabled = $("#gen-video-style").value === "micro_loop";
+  const notes = [];
+  const platforms = $$("#gen-platforms input:checked").map((i) => i.value);
+  if (genState.media === "text" && platforms.includes("instagram")) notes.push("Instagram needs an image or a video.");
+  if (genState.media !== "image" && genState.media !== "text") {
+    notes.push(videoAvailable ? "Videos take a few minutes each to make." : "Video is turned off on this server.");
   }
-  if (status.auto_post) return info("Posting without review", "New posts go straight into your queue. Turn this off under Brand to review them here first.");
-  return status.next_run ? h("p", { class: "hint feed-banner" }, `Next batch is made ${whenLabel(status.next_run)}.`) : null;
+  $("#gen-hint").textContent = notes.join(" ");
+}
+
+async function generatePosts(event) {
+  event.preventDefault();
+  const error = $("#gen-error");
+  const fail = (m) => { error.hidden = false; error.textContent = m; };
+  const brandId = $("#gen-brand").value;
+  const platforms = $$("#gen-platforms input:checked").map((i) => i.value);
+  const times = $$("#gen-times input").map((i) => i.value).filter(Boolean).map((v) => new Date(v));
+  if (!brandId) return fail("Add a brand first.");
+  if (!platforms.length) return fail("Pick at least one place to post.");
+  if (!times.length) return fail("Pick when the post should go out.");
+  if (times.some((t) => t < new Date(Date.now() + 60000))) return fail("Every time must be in the future.");
+  error.hidden = true;
+  const button = $("#gen-submit");
+  button.disabled = true;
+  button.replaceChildren(h("span", { class: "spinner", "aria-hidden": "true" }), "Starting…");
+  try {
+    const seconds = Math.min(60, Math.max(5, Math.round(Number($("#gen-video-seconds").value)) || 5));
+    $("#gen-video-seconds").value = seconds;
+    const made = await api("/api/agent/generate", { method: "POST", json: {
+      brand_id: brandId, media: genState.media, video_seconds: seconds, platforms, post_times: times.map((t) => t.toISOString()),
+      video_style: $("#gen-video-style").value, video_voice: $("#gen-video-voice").value, video_sfx: $("#gen-video-sfx").checked } });
+    toast(`Making ${made.length} post${made.length === 1 ? "" : "s"} for @${brandById(brandId)?.name}. They appear below when ready.`);
+    feedSignature = "";
+    loadFeed();
+  } catch (err) {
+    fail(err.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = "Make posts";
+  }
 }
 
 async function loadFeed() {
   clearTimeout(feedTimer);
+  await loadBrands();
+  const select = $("#gen-brand");
+  select.replaceChildren(...brandsState.list.map((b) => h("option", { value: b.brand_id }, `@${b.name}`)));
+  if (brandsState.current) select.value = brandsState.current;
   const list = $("#feed-list");
+  if (!brandsState.list.length) {
+    $("#gen-form").hidden = true;
+    $("#feed-status").replaceChildren(h("div", { class: "banner banner-info feed-banner" }, h("div", {},
+      h("strong", {}, "Add a brand first"), h("span", {}, "Paste its website once and the feed knows what to post about."),
+      h("div", { class: "banner-action" }, h("a", { class: "btn btn-primary btn-sm", href: "#brand" }, "Add a brand")))));
+    list.replaceChildren();
+    return;
+  }
+  $("#gen-form").hidden = false;
   let status, items;
   try {
     [status, items] = await Promise.all([api("/api/agent/status"), api("/api/agent/feed")]);
@@ -1482,78 +1643,225 @@ async function loadFeed() {
     list.replaceChildren(emptyState("Could not load your feed", err.message));
     return;
   }
+  videoAvailable = status.video_available;
+  updateGenHint();
   $("#feed-count").textContent = status.feed_count;
   $("#feed-count").hidden = !status.feed_count;
-  $("#feed-status").replaceChildren(...[feedBanner(status)].filter(Boolean));
-  $("#feed-make").hidden = !status.has_brand;
-  const signature = items.map((i) => `${i.execution_id}:${i.status}`).join("|");
-  if (signature !== feedSignature || !list.children.length) {  // re-render only when something changed
+  $("#feed-status").replaceChildren(...(status.making_posts ? [h("div", { class: "banner banner-info feed-banner" }, h("div", {},
+    h("strong", {}, "Making your posts…"), h("span", {}, "Each one takes a minute or two (videos longer). They appear below as they're ready.")))] : []));
+  const signature = `${brandsState.current}|` + items.map((i) => `${i.execution_id}:${i.status}`).join("|");
+  if (signature !== feedSignature || !list.children.length) {  // re-render only when something changed (keeps edits)
     feedSignature = signature;
-    list.replaceChildren(...(items.length ? items.map(feedCard)
-      : [emptyState("Your feed is empty", status.has_brand ? "New posts show up here for you to keep or skip." : "Set up your brand to get started.")]));
+    list.replaceChildren(...(items.length ? items.map(draftCard)
+      : [emptyState(`No drafts for @${brandById(brandsState.current)?.name || "this brand"}`, "Choose what to make above and press “Make posts”.")]));
   }
   if (status.making_posts || items.some((i) => i.status !== "AWAITING_APPROVAL")) {
-    feedTimer = setTimeout(() => { if (location.hash === "#feed") loadFeed(); }, 4000);
+    feedTimer = setTimeout(() => { if (location.hash === "#feed" || location.hash === "") loadFeed(); }, 4000);
   }
 }
 
-function feedCard(r) {
-  const when = r.planned_for ? new Date(r.planned_for) : null;
-  const late = when && when < new Date();
-  const head = h("div", { class: "feed-when" },
-    h("span", {}, when ? (late ? "Its time has passed" : "Goes out ") : "", when && !late ? h("strong", {}, whenLabel(r.planned_for)) : null),
+/* ------------------------------------------------------------------ feed: one draft */
+const TEXT_LIMITS = { linkedin: [3000, 3000], instagram: [2200, 2200], twitter: [280, 280], whatsapp: [4096, 1024] };
+const SUGGESTIONS = ["Make it shorter", "More casual", "More professional", "Stronger call to action", "Add a question at the end", "Fewer emojis"];
+
+function draftCard(r) {
+  const brand = brandOf(r);
+  const head = h("div", { class: "draft-head" },
+    h("div", {}, mention(brand), " ", h("span", { class: "feed-topic" }, `· ${pillarOf(r)}`)),
+    h("span", { class: "when" }, r.planned_for ? ["Planned for ", h("strong", {}, whenLabel(r.planned_for))] : null),
     h("span", { class: "mini-badges" }, ...(r.platforms || []).map((p) => platformBadge(p))));
   if (r.status !== "AWAITING_APPROVAL") {
-    return h("div", { class: "card feed-card", "data-id": r.execution_id }, head,
+    return h("div", { class: "card draft", "data-id": r.execution_id }, head,
       h("div", { class: "feed-making" }, h("span", { class: "spinner", "aria-hidden": "true" }),
         h("span", {}, `Writing a post about “${pillarOf(r)}”…`)));
   }
-  const card = h("div", { class: "card feed-card", "data-id": r.execution_id });
-  const skip = h("button", { type: "button", class: "btn btn-ghost" }, "Skip");
-  const keep = h("button", { type: "button", class: "btn btn-primary" }, late ? "Keep & post now" : "Keep");
-  const busy = (on) => { skip.disabled = keep.disabled = on; };
-  const leave = () => {
+  const card = h("div", { class: "card draft", "data-id": r.execution_id });
+  const id = encodeURIComponent(r.execution_id);
+  const payloads = r.pending_payloads || {};
+  const platforms = Object.keys(PLATFORMS).filter((p) => payloads[p]?.text);
+  const texts = Object.fromEntries(platforms.map((p) => [p, payloads[p].text]));
+  const saved = { ...texts };
+  let active = null;  // set by show(); keeping it null first stops show() copying the empty box over the text
+  const error = h("div", { class: "form-error", role: "alert", hidden: true });
+  const fail = (m) => { error.hidden = false; error.textContent = m; };
+  const busy = (on) => card.classList.toggle("busy", on);
+  const rerender = (fresh) => { feedSignature = ""; card.replaceWith(draftCard(fresh)); };
+
+  /* media */
+  const media = h("div", { class: "draft-media" });
+  if (r.video_path) {
+    const video = h("video", { controls: true, playsinline: true });
+    loadVideo(video, r.video_path);
+    media.append(video);
+  }
+  if (r.image_path) {
+    const img = h("img", { alt: "Post image" });
+    loadImage(img, r.image_path);
+    media.append(img);
+  }
+  if (!r.video_path && !r.image_path) media.append(h("div", { class: "no-media" }, "Text-only post. “Regenerate image” adds a picture."));
+
+  /* editable text, one tab per platform */
+  const textarea = h("textarea", { "aria-label": "Post text" });
+  const counter = h("div", { class: "draft-count" });
+  const tabs = h("div", { class: "preview-tabs", role: "tablist" });
+  const limitFor = (p) => TEXT_LIMITS[p][payloads[p]?.image_path || payloads[p]?.video_path ? 1 : 0];
+  const updateCount = () => {
+    if (!active) return;
+    const n = textarea.value.length, max = limitFor(active);
+    counter.replaceChildren(h("span", {}, saved[active] !== textarea.value ? "Unsaved changes" : "Saved"), h("span", {}, `${n} / ${max}`));
+    counter.classList.toggle("over", n > max);
+  };
+  const show = (p) => {
+    if (active) texts[active] = textarea.value;
+    active = p;
+    textarea.value = texts[p];
+    for (const b of tabs.children) b.setAttribute("aria-selected", String(b.dataset.p === p));
+    updateCount();
+  };
+  for (const p of platforms) tabs.append(h("button", { type: "button", role: "tab", "data-p": p, onclick: () => show(p) }, PLATFORMS[p].label));
+  textarea.addEventListener("input", () => { texts[active] = textarea.value; updateCount(); });
+  const saveEdits = async () => {
+    if (!active) return;
+    texts[active] = textarea.value;
+    for (const p of platforms) {
+      if (texts[p] === saved[p]) continue;
+      await api(`/api/agent/feed/${id}/text`, { method: "PUT", json: { platform: p, text: texts[p] } });
+      saved[p] = texts[p];
+    }
+    updateCount();
+  };
+  textarea.addEventListener("blur", () => { saveEdits().catch((err) => fail(err.message)); });
+  if (platforms.length) show(platforms[0]);
+
+  /* suggestions + regenerate */
+  const suggestion = h("textarea", { placeholder: "e.g. mention our free trial, use a blue background, sound more playful", maxlength: 600 });
+  const chips = h("div", { class: "suggest-chips" }, ...SUGGESTIONS.map((s) => h("button", { type: "button", onclick: () => {
+    suggestion.value = suggestion.value ? `${suggestion.value.replace(/[.\s]+$/, "")}. ${s}` : s;
+    suggestion.focus();
+  } }, s)));
+  const regenText = h("button", { type: "button", class: "btn btn-ghost btn-sm" }, "↻ Regenerate text");
+  const regenImage = h("button", { type: "button", class: "btn btn-ghost btn-sm" }, "↻ Regenerate image");
+  const regenerate = async (what, button) => {
+    if (what === "text" && platforms.some((p) => texts[p] !== saved[p]) && !confirm("Regenerating replaces your edits to the text. Continue?")) return;
+    error.hidden = true;
+    busy(true);
+    const label = button.textContent;
+    button.replaceChildren(h("span", { class: "spinner", "aria-hidden": "true" }), what === "text" ? "Rewriting…" : "Drawing…");
+    try {
+      if (what === "image") await saveEdits();  // the new image keeps the text as it is now
+      const fresh = await api(`/api/agent/feed/${id}/regenerate-${what}`, { method: "POST", json: { suggestion: suggestion.value.trim() || null } });
+      toast(what === "text" ? "New text ready" : "New image ready");
+      rerender(fresh);
+    } catch (err) {
+      fail(err.message);
+      busy(false);
+      button.textContent = label;
+    }
+  };
+  regenText.addEventListener("click", () => regenerate("text", regenText));
+  regenImage.addEventListener("click", () => regenerate("image", regenImage));
+
+  /* review, then "When?" exactly as on the Create page: post once, or repeat on a schedule (India time) */
+  const reviewed = h("input", { type: "checkbox" });
+  const plannedAhead = r.planned_for && new Date(r.planned_for) > new Date(Date.now() + 60000);
+  const start = h("input", { type: "datetime-local", value: plannedAhead ? toIstInput(new Date(r.planned_for)) : "" });
+  const end = h("input", { type: "datetime-local" });
+  const startHint = h("small", {});
+  const startLabel = h("span", {});
+  const endField = h("label", { class: "field" }, h("span", {}, "End ", h("em", {}, "(optional)")), end, h("small", {}, "Leave empty to keep posting."));
+  const pills = h("div", { class: "pills", role: "radiogroup", "aria-label": "How often" },
+    ...RECURRENCES.map(([value, label]) => h("label", { class: "pill" },
+      h("input", { type: "radio", name: `recurrence-${id}`, value, ...(value === "daily" ? { checked: "" } : {}) }), h("span", {}, label))));
+  const repeatHint = h("p", { class: "hint" }, "This post goes out first. Every run after it researches and writes a fresh post, never a repeat.");
+  const whenTabs = [["once", "Post once"], ["repeat", "Repeat on a schedule"]].map(([mode, label]) =>
+    h("button", { type: "button", role: "tab", "aria-selected": String(mode === "once"), "data-mode": mode }, label));
+  let mode = "once";
+  // Schedule uses the time above; Post now publishes this draft right away, whatever the time says.
+  const scheduleBtn = h("button", { type: "button", class: "btn btn-primary", disabled: true });
+  const postNowBtn = h("button", { type: "button", class: "btn btn-ghost", disabled: true });
+  const skipBtn = h("button", { type: "button", class: "btn btn-danger btn-sm" }, "Skip");
+  const recurrence = () => pills.querySelector("input:checked")?.value || "daily";
+  const labels = () => (mode === "once" ? ["Schedule", "Post now"] : ["Schedule posts", "Post now and repeat"]);
+  const syncWhen = () => {
+    for (const t of whenTabs) t.setAttribute("aria-selected", String(t.dataset.mode === mode));
+    pills.hidden = repeatHint.hidden = endField.hidden = mode !== "repeat";
+    startLabel.replaceChildren(mode === "once" ? "When " : "Start ", h("em", {}, "(India time)"));
+    startHint.textContent = mode === "once" ? "Pick a time and press Schedule, or press Post now to post it right away."
+      : "The first post goes out at this time. Post now sends it right away and repeats from now.";
+    [scheduleBtn.textContent, postNowBtn.textContent] = labels();
+  };
+  for (const t of whenTabs) t.addEventListener("click", () => { mode = t.dataset.mode; syncWhen(); });
+  syncWhen();
+  const whenBox = h("div", { class: "draft-when" },
+    h("p", { class: "section-title" }, "When?"),
+    h("div", { class: "segmented", role: "tablist", "aria-label": "Timing" }, ...whenTabs),
+    pills,
+    h("div", { class: "row-2" }, h("label", { class: "field" }, startLabel, start, startHint), endField),
+    repeatHint);
+  reviewed.addEventListener("change", () => { scheduleBtn.disabled = postNowBtn.disabled = !reviewed.checked; });
+  const leave = (message) => {
+    toast(message);
     card.classList.add("leaving");
-    setTimeout(() => { card.remove(); if (!$("#feed-list").children.length) loadFeed(); }, 220);
-    feedSignature = "";
+    setTimeout(() => { card.remove(); feedSignature = ""; if (!$("#feed-list").children.length) loadFeed(); }, 220);
     refreshAgentStatus();
   };
-  keep.addEventListener("click", async () => {
+  const send = async (now, button) => {
+    const often = RECURRENCES.find(([v]) => v === recurrence())[1].toLowerCase();
+    if (!now && !start.value) return fail("Pick a time to schedule it, or use Post now.");
+    if (now && !confirm(mode === "once" ? `Post this for @${brand?.name || "this brand"} now?`
+      : `Post this for @${brand?.name || "this brand"} now, then a fresh post ${often}?`)) return;
     busy(true);
-    keep.replaceChildren(h("span", { class: "spinner", "aria-hidden": "true" }), late ? "Posting…" : "Keeping…");
+    const label = button.textContent;
+    button.replaceChildren(h("span", { class: "spinner", "aria-hidden": "true" }), now ? "Posting…" : "Scheduling…");
     try {
-      const result = await api(`/api/agent/feed/${encodeURIComponent(r.execution_id)}/keep`, { method: "POST" });
-      toast(result.status === "AWAITING_APPROVAL" ? `Kept. Goes out ${whenLabel(result.planned_for)}.`
-        : result.status === "COMPLETED" ? "Posted" : "Posted, with problems: see Posts");
-      leave();
-    } catch (err) {
-      toast(err.message);
-      busy(false);
-      keep.textContent = late ? "Keep & post now" : "Keep";
-    }
-  });
-  skip.addEventListener("click", async () => {
+      await saveEdits();
+      let result;
+      if (mode === "once" && now) {
+        result = await api(`/api/agent/feed/${id}/post-now`, { method: "POST" });
+      } else {
+        // repeat + Post now: no start, so the server posts this draft now and repeats from now
+        const json = mode === "once" ? { when: start.value }
+          : { when: now ? null : start.value, end: end.value || null, repeat: recurrence() };
+        result = await api(`/api/agent/feed/${id}/schedule`, { method: "POST", json });
+      }
+      const repeats = mode === "repeat" ? `, then repeats ${often}` : "";
+      if (now || result.status !== "AWAITING_APPROVAL") {
+        leave((result.status === "COMPLETED" ? "Posted" : "Posted, with problems: see Posts") + repeats);
+      } else {
+        leave(`Scheduled for ${whenLabel(result.planned_for)}${repeats}`);
+      }
+    } catch (err) { fail(err.message); busy(false); button.textContent = label; }
+  };
+  scheduleBtn.addEventListener("click", () => send(false, scheduleBtn));
+  postNowBtn.addEventListener("click", () => send(true, postNowBtn));
+  skipBtn.addEventListener("click", async () => {
+    if (!confirm("Skip this draft? Nothing will be posted.")) return;
     busy(true);
     try {
-      await api(`/api/agent/feed/${encodeURIComponent(r.execution_id)}/skip`, { method: "POST" });
-      toast("Skipped");
-      leave();
-    } catch (err) {
-      toast(err.message);
-      busy(false);
-    }
+      await api(`/api/agent/feed/${id}/skip`, { method: "POST" });
+      leave("Skipped");
+    } catch (err) { fail(err.message); busy(false); }
   });
-  let image = null;
-  if (r.image_path) {
-    image = h("img", { class: "post-image", alt: "Post image" });
-    loadImage(image, r.image_path);
-  }
-  // Element.append() would print "null" for a missing part, so drop empty ones
-  card.append(...[head,
-    h("div", {}, h("p", { class: "feed-topic" }, pillarOf(r)), r.content_headline ? h("h3", {}, r.content_headline) : null),
-    image,
-    approvalPreview(r.pending_payloads || {}),
-    h("div", { class: "feed-actions" }, skip, keep)].filter(Boolean));
+
+  const skipped = Object.entries(payloads.rejected || {});
+  card.append(...[
+    head,
+    h("div", { class: "draft-media-col" }, media),
+    h("div", { class: "draft-text" },
+      h("p", { class: "section-title" }, "Text"), r.content_headline ? h("h3", {}, r.content_headline) : null,
+      tabs, textarea, counter,
+      skipped.length ? h("p", { class: "hint" }, `Won’t be posted: ${skipped.map(([p, why]) => `${PLATFORMS[p]?.label || p} (${why})`).join("; ")}`) : null,
+      h("div", { class: "suggest" },
+        h("label", { class: "field-label" }, "Suggestions for the AI ", h("em", { class: "muted" }, "(optional)")),
+        chips, suggestion,
+        h("div", { class: "suggest-actions" }, regenText, regenImage))),
+    h("div", { class: "draft-foot" },
+      error,
+      whenBox,
+      h("label", { class: "review-row" }, reviewed, "I’ve reviewed this post and it’s ready to go"),
+      h("div", { class: "publish-row" }, scheduleBtn, postNowBtn, h("span", { class: "spacer" }), skipBtn)),
+  ].filter(Boolean));
   return card;
 }
 
@@ -1571,7 +1879,7 @@ async function loadQueue() {
     return;
   }
   if (!items.length) {
-    list.replaceChildren(emptyState("Nothing queued", "Posts you keep in your feed, and your repeating schedules, show up here.",
+    list.replaceChildren(emptyState("Nothing queued", "Posts you schedule from the feed, and your repeating schedules, show up here.",
       h("a", { class: "btn btn-primary btn-sm", href: "#feed" }, "Open my feed")));
     return;
   }
@@ -1623,7 +1931,7 @@ function queueRow(q) {
     h("div", { class: "queue-main" },
       h("strong", {}, q.title),
       h("span", { class: "mini-badges" }, ...q.platforms.map((p) => platformBadge(p)),
-        h("span", { class: `badge ${q.kind === "agent" ? "badge-info" : "badge-muted"}` }, q.kind === "agent" ? "Kept post" : "Repeating"))),
+        h("span", { class: `badge ${q.kind === "agent" ? "badge-info" : "badge-muted"}` }, q.kind === "agent" ? "Scheduled post" : "Repeating"))),
     actions);
 }
 
@@ -1963,6 +2271,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   updateSubmitLabel();
   window.addEventListener("hashchange", () => { if (me) route(); });
   setupBrand();
+  setupBrandSwitch();
   setupFeed();
   setupQueue();
   if (await checkSession()) {

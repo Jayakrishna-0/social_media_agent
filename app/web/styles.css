@@ -499,3 +499,84 @@ input[type="time"] { font: inherit; color: var(--text); background: var(--surfac
 }
 .hint-tight { display: block; margin-top: 6px; }
 .banner-action { margin-top: 8px; }
+
+/* Brand switcher + brand chips ("@Brand" mentions) ------------------------------------------------ */
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.brand-switch select { font: inherit; font-size: 14px; font-weight: 650; color: var(--primary); background: var(--primary-soft);
+  border: 1px solid transparent; border-radius: 999px; padding: 6px 30px 6px 12px; max-width: 200px; cursor: pointer; }
+.brand-switch select:focus { outline: none; border-color: var(--primary); }
+.brand-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
+.mention { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--border);
+  background: var(--surface); color: var(--text); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+.mention .at { color: var(--primary); font-weight: 800; }
+.mention.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+.mention.active .at { color: #fff; }
+.mention.add { border-style: dashed; color: var(--muted); }
+.mention.add:disabled { opacity: .5; cursor: not-allowed; }
+.mention.just-saved { animation: mention-pop .6s ease; }
+@keyframes mention-pop { 0% { transform: scale(.8); } 60% { transform: scale(1.08); } 100% { transform: scale(1); } }
+.mention-inline { color: var(--primary); font-weight: 700; }
+.brand-form { max-width: 860px; }
+.brand-actions { display: flex; justify-content: space-between; gap: 10px; }
+.brand-actions .btn-primary { margin-left: auto; min-width: 180px; }
+
+/* Feed: generate panel -------------------------------------------------------------------------- */
+.gen-panel { margin-bottom: 22px; }
+.gen-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 16px; }
+.gen-grid .segmented { margin-bottom: 0; }
+@media (max-width: 760px) { .gen-grid { grid-template-columns: 1fr; } }
+.gen-panel select { width: 100%; }
+.time-row input[type="datetime-local"] { width: auto; flex: 1; min-width: 200px; font: inherit; color: var(--text);
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 9px 10px; }
+.time-slot { display: flex; gap: 6px; align-items: center; flex: 1; min-width: 220px; }
+.time-slot input { flex: 1; }
+.time-slot .icon-btn { font-size: 20px; }
+#gen-add-time { margin-top: 8px; }
+.gen-actions { display: flex; justify-content: flex-end; margin-top: 16px; }
+
+/* Feed: draft cards ----------------------------------------------------------------------------- */
+.draft-list { display: grid; gap: 22px; }
+.draft { display: grid; grid-template-columns: minmax(0, 340px) minmax(0, 1fr); gap: 22px; }
+@media (max-width: 860px) { .draft { grid-template-columns: 1fr; } }
+.draft-head { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.draft-head .when { color: var(--muted); font-size: 14px; }
+.draft-head .when strong { color: var(--text); }
+.draft-media img, .draft-media video { width: 100%; border-radius: 12px; display: block; background: var(--surface-2); }
+.draft-media .no-media { display: grid; place-items: center; min-height: 160px; border-radius: 12px; background: var(--surface-2);
+  color: var(--muted); font-size: 14px; text-align: center; padding: 16px; }
+.draft-media .btn { margin-top: 10px; width: 100%; }
+.draft-text textarea { width: 100%; min-height: 190px; font: inherit; font-size: 14.5px; line-height: 1.55; }
+.draft-count { display: flex; justify-content: space-between; font-size: 12.5px; color: var(--muted); margin-top: 6px; }
+.draft-count.over { color: var(--bad); font-weight: 600; }
+.suggest { margin-top: 16px; padding: 14px; border-radius: 12px; background: var(--surface-2); }
+.suggest textarea { min-height: 64px; background: var(--surface); }
+.suggest-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 10px; }
+.suggest-chips button { border: 1px solid var(--border); background: var(--surface); border-radius: 999px; padding: 4px 10px;
+  font: inherit; font-size: 12.5px; color: var(--muted); cursor: pointer; }
+.suggest-chips button:hover { color: var(--primary); border-color: var(--primary); }
+.suggest-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.draft-foot { grid-column: 1 / -1; border-top: 1px solid var(--border); padding-top: 16px; display: grid; gap: 14px; }
+.draft-when { display: grid; gap: 12px; }
+.draft-when .section-title { margin: 0; }
+.draft-when .segmented { margin-bottom: 0; max-width: 460px; }
+.draft-when .row-2 { margin-top: 0; }
+.draft-when .hint { margin: 0; }
+.review-row { display: flex; align-items: center; gap: 10px; font-weight: 600; }
+.review-row input { width: 18px; height: 18px; accent-color: var(--primary); }
+.publish-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.publish-row input[type="datetime-local"] { width: auto; min-width: 220px; font: inherit; color: var(--text); background: var(--surface);
+  border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 9px 10px; }
+.publish-row .spacer { flex: 1; }
+.draft.busy { opacity: .7; pointer-events: none; }
+.draft.leaving { opacity: 0; transform: scale(.98); transition: opacity .2s, transform .2s; }
+
+/* Top bar room: with the brand switcher, the email moves into the Log out tooltip on narrower screens */
+.nav a { padding: 8px 10px; }
+.topbar-inner { gap: 14px; }
+@media (max-width: 1500px) { .account-email { display: none; } }
+
+/* Feed: video options (shown only when a video is made) */
+.gen-video-opts { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 16px; }
+.gen-video-opts .gen-sfx { grid-column: 1 / -1; }
+@media (max-width: 760px) { .gen-video-opts { grid-template-columns: 1fr; } }
+.gen-video-opts > .field, .gen-video-opts > .field:first-child { margin-top: 14px; }

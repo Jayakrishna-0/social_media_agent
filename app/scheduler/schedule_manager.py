@@ -10,7 +10,7 @@ from apscheduler.triggers.base import BaseTrigger
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
-from app.auth.context import current_user_or_none, visible
+from app.auth.context import stamp, visible
 from app.config import Settings
 from app.scheduler.scheduler import SchedulerService
 from app.schemas.input_schema import PostRequest
@@ -184,8 +184,8 @@ class ScheduleManager:
         record = await self.history.get(source_execution_id)
         if record is None:
             raise ScheduleNotFoundError(f"Mode A execution {source_execution_id} not found")
-        if record.execution_type != ExecutionType.ONE_TIME:
-            raise ScheduleValidationError("Recurring schedules can only be created from a Mode A (one-time) execution")
+        if record.execution_type not in (ExecutionType.ONE_TIME, ExecutionType.AGENT):
+            raise ScheduleValidationError("Recurring schedules can only be created from a one-time post or a Feed post")
         if record.status not in (ExecutionStatus.COMPLETED, ExecutionStatus.PARTIALLY_COMPLETED):
             raise ScheduleValidationError(
                 f"Mode A execution is {record.status.value}; only a published post's topic can be scheduled"
@@ -227,6 +227,37 @@ class ScheduleManager:
         await self.history.set_recurring_decision(source.execution_id, RecurringDecision.YES)
         return self._view(schedule)
 
+    @staticmethod
+    def pending(config: ScheduleConfigInput, window: tuple[datetime, Optional[datetime]]) -> dict:
+        """What to keep on a post whose repeating schedule starts once the post itself is published."""
+        return {
+            "config": config.model_dump(mode="json"),
+            "start_at": window[0].isoformat(),
+            "end_at": window[1].isoformat() if window[1] else None,
+        }
+
+    async def start_pending(self, record: ExecutionRecord) -> Optional[ScheduleView]:
+        """Start the repeating schedule a post was waiting on, now that the post has gone out.
+
+        Returns None when the post had none, or when it was not published (the schedule is dropped).
+        """
+        pending = record.pending_schedule
+        if not pending:
+            return None
+
+        def clear(r: ExecutionRecord) -> None:
+            r.pending_schedule = None
+
+        await self.history.update(record.execution_id, clear)
+        if record.status not in (ExecutionStatus.COMPLETED, ExecutionStatus.PARTIALLY_COMPLETED):
+            log.warning("Post %s is %s; its repeating schedule was not started", record.execution_id, record.status.value)
+            return None
+        window = (
+            datetime.fromisoformat(pending["start_at"]),
+            datetime.fromisoformat(pending["end_at"]) if pending.get("end_at") else None,
+        )
+        return await self.create(record.execution_id, ScheduleConfigInput.model_validate(pending["config"]), window)
+
     async def create_from_request(
         self, request: PostRequest, config: ScheduleConfigInput, window: tuple[datetime, Optional[datetime]]
     ) -> ScheduleView:
@@ -264,10 +295,8 @@ class ScheduleManager:
         weekdays = list(config.weekdays)
         if config.frequency == Frequency.WEEKLY and not weekdays:
             weekdays = [WEEKDAY_ORDER[start_at.weekday()]]
-        user = current_user_or_none()
         schedule = ScheduleRecord(
             schedule_id=f"sch_{uuid.uuid4().hex[:12]}",
-            user_id=user.user_id if user else None,  # scheduled runs post as this user
             frequency=config.frequency,
             weekdays=weekdays,
             slots=self._slots(config, start_at),
@@ -279,6 +308,7 @@ class ScheduleManager:
             whatsapp_group_ids=group_ids,
             **fields,
         )
+        stamp(schedule)  # scheduled runs post as this user and brand
         await self.storage.upsert(Collection.SCHEDULES, schedule.schedule_id, to_record(schedule))
         self.register(schedule)
         log.info(

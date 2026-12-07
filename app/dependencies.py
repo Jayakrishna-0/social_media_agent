@@ -204,7 +204,7 @@ def build_container(
     schedules = ScheduleManager(settings, storage, history, scheduler, group_manager)
     session_secret = load_session_secret(settings)
     users = UserStore(storage, settings, session_secret)
-    job_runner = ScheduledJobRunner(settings, orchestrator, schedules, users)
+    job_runner = ScheduledJobRunner(settings, orchestrator, schedules, users, brands)
     schedules.runner = job_runner
     container = AppContainer(
         settings=settings,
@@ -226,7 +226,11 @@ def build_container(
         brand_analyzer=BrandAnalyzerAgent(settings, **common),
         model=model,
     )
-    container.posting_agent = PostingAgent(orchestrator, history, brands, users, container.run_task)
+    container.posting_agent = PostingAgent(
+        orchestrator, history, brands, users, container.run_task,
+        video_available=lambda: orchestrator.video_generator is not None and settings.video_enabled,
+        after_publish=schedules.start_pending,
+    )
     return container
 
 
@@ -242,6 +246,7 @@ SESSION_COOKIE = "sps_session"
 # Browsers cannot add this header to a cross-site form post without a CORS preflight, so requiring it
 # on state-changing cookie requests blocks cross-site request forgery.
 CSRF_HEADER = "X-Requested-With"
+BRAND_HEADER = "X-Brand-Id"  # which of the user's brands this request is for (the brand switcher)
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 
@@ -287,6 +292,12 @@ async def get_current_user(
                 user = _owner_context(container)
             else:
                 raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Please log in")
+    brand_id = (request.headers.get(BRAND_HEADER) or "").strip()
+    if brand_id:
+        brand = await container.brands.get(brand_id, user_id=user.user_id)
+        if brand is None:  # not this user's brand (or deleted): never fall back to another one
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Brand not found")
+        user = BrandStore.context(user, brand)
     set_current_user(user)
     request.state.user = user
     return user
