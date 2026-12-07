@@ -47,6 +47,17 @@ SOCIAL_FORMATS = {
 }
 
 
+def length_range(style: str, max_seconds: int) -> tuple[int, int]:
+    """(shortest, longest) total length to ask for. Short videos (5-12 s) aim close to the limit."""
+    if style == "micro_loop":
+        low = 6
+    elif max_seconds <= 12:
+        low = max(3, max_seconds - 2)
+    else:
+        low = max(10, max_seconds - 15)
+    return min(low, max_seconds), max_seconds
+
+
 class VideoInput(BaseModel):
     execution_id: str
     original_topic: str
@@ -148,7 +159,7 @@ Build exactly one scene per line, in this order, and show on screen what that li
 3. Write film_{project.aspect}.html ({w}x{h}). {f"Copy the structure of the example: link lib/base.css and kit.css, load lib/gsap.min.js, lib/mg.js and kit.js, and call MG.init({{ width: {w}, height: {h} }}). Build every scene with kit.js scene() and its components (appWindow, caption and title cards, prompt box, workflow steps, chat, end line, lockup)." if social else f"Call MG.init({{ width: {w}, height: {h} }}): the canvas size comes only from there (CSS --W/--H are set by it; a different size fails the preview)."}{" Lay out for a tall stage: centre of interest near y=960, larger text, one column." if project.aspect == "9x16" else ""}{" Lay out for a square stage: centred, larger text." if project.aspect == "1x1" else ""} Every scene is centred vertically: the headline sits just above its UI and the pair is centred on the frame. Shared scene code may go in other .js files next to it. Never edit lib/.
    Add the sound effects (see Sound).
 4. Call preview_film and look at the contact sheet critically: vertical centring, overlaps, text inside the safe area (>= 80 px from the edges), the accent word visible, nothing flying across headline text. Fix the file and preview again until it is right.
-5. Call render_film. Total length: {6 if project.style == "micro_loop" else max(10, max_seconds - 15)}-{max_seconds} s, never more than {max_seconds} s.
+5. Call render_film. Total length: {length_range(project.style, max_seconds)[0]}-{max_seconds} s, never more than {max_seconds} s.{" This is a very short clip: one or two quick scenes, one headline, no long build-up." if max_seconds <= 8 else ""}
 6. Call submit_video with a one-sentence summary and the claims you used. Then stop.
 
 # You have no terminal

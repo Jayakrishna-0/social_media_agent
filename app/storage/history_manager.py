@@ -8,7 +8,7 @@ from __future__ import annotations
 import uuid
 from typing import Callable, Optional
 
-from app.auth.context import current_user_or_none, owner_of, visible
+from app.auth.context import owner_of, stamp, visible
 from app.schemas.post_schema import (
     DestinationResult,
     ExecutionRecord,
@@ -48,9 +48,7 @@ class HistoryManager:
 
     # -- CRUD ---------------------------------------------------------------
     async def save(self, record: ExecutionRecord) -> ExecutionRecord:
-        user = current_user_or_none()
-        if record.user_id is None and user is not None:
-            record.user_id = user.user_id  # a new post belongs to whoever created it
+        stamp(record)  # a new post belongs to whoever created it, and their current brand
         record.updated_at = utcnow()
 
         def op(items: Items) -> None:
@@ -138,10 +136,12 @@ class HistoryManager:
             if execution_id not in items or not visible(items[execution_id]):
                 raise ExecutionNotFoundError(execution_id)
             owner = owner_of(items[execution_id])  # angles are only compared with the same user's posts
+            brand = items[execution_id].get("brand_id")
             others = [
                 ExecutionRecord.model_validate(raw)
                 for eid, raw in items.items()
                 if eid != execution_id and raw.get("topic_key") == key and owner_of(raw) == owner
+                and raw.get("brand_id") == brand
             ]
             others = [o for o in others if o.status in _ANGLE_HOLDING_STATUSES and o.content_angle]
             others.sort(key=lambda r: r.created_at, reverse=True)
@@ -241,7 +241,6 @@ class TopicStore:
     async def ensure(self, name: str, execution_id: Optional[str] = None, description: Optional[str] = None) -> TopicRecord:
         """Return the topic with this normalized name, creating it if needed."""
         key = normalize_topic_key(name)
-        user = current_user_or_none()
 
         def op(items: Items) -> TopicRecord:
             for raw in items.values():
@@ -250,7 +249,8 @@ class TopicStore:
                     break
             else:
                 topic = TopicRecord(topic_id=f"top_{uuid.uuid4().hex[:12]}", name=name.strip(), topic_key=key,
-                                    description=description, user_id=user.user_id if user else None)
+                                    description=description)
+                stamp(topic)
             if execution_id and execution_id not in topic.source_execution_ids:
                 topic.source_execution_ids.append(execution_id)
             topic.updated_at = utcnow()

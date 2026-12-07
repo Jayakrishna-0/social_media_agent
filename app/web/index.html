@@ -23,10 +23,12 @@
         <a href="#create" data-nav="create">Create</a>
         <a href="#posts" data-nav="posts">Posts</a>
         <a href="#schedules" data-nav="schedules">Schedules</a>
-        <a href="#brand" data-nav="brand">Brand</a>
+        <a href="#brand" data-nav="brand">Brands</a>
         <a href="#connections" data-nav="connections">Connections</a>
       </nav>
       <div class="account" id="account" hidden>
+        <label class="brand-switch" id="brand-switch-wrap" hidden><span class="visually-hidden">Brand</span>
+          <select id="brand-switch" aria-label="Current brand"></select></label>
         <span class="account-email" id="account-email"></span>
         <button class="btn btn-ghost btn-sm" id="logout-button" type="button">Log out</button>
       </div>
@@ -34,99 +36,125 @@
   </header>
 
   <main class="page" id="main">
-    <!-- FEED: posts the agent made, waiting for Keep / Skip --------------------------->
+    <!-- FEED: make drafts for a brand, edit them, then schedule or post ------------------>
     <section class="view" id="view-feed" hidden>
-      <div class="hero hero-row">
-        <div><h1>Your feed</h1><p>Fresh posts from your agent. Keep the ones you like and they go out at their time. Skip the rest.</p></div>
-        <button class="btn btn-primary btn-sm" id="feed-make" type="button">Make posts now</button>
+      <div class="hero">
+        <h1>Your feed</h1>
+        <p>Pick a brand and what to make. Edit each draft, ask for changes, approve it, then schedule it or post it.</p>
       </div>
+
+      <form class="card gen-panel" id="gen-form" novalidate>
+        <div class="gen-grid">
+          <label class="field"><span>Brand</span>
+            <select id="gen-brand"></select></label>
+          <div class="field"><span class="field-label">Make</span>
+            <div class="segmented" id="gen-media" role="radiogroup" aria-label="What to make">
+              <button type="button" data-media="image" aria-selected="true">Image</button>
+              <button type="button" data-media="video" aria-selected="false">Video</button>
+              <button type="button" data-media="image_video" aria-selected="false">Image + video</button>
+              <button type="button" data-media="text" aria-selected="false">Text only</button>
+            </div></div>
+        </div>
+        <div class="field"><span class="field-label">Post to</span>
+          <div class="chip-row" id="gen-platforms">
+            <label class="chip"><input type="checkbox" value="linkedin" checked> LinkedIn</label>
+            <label class="chip"><input type="checkbox" value="instagram"> Instagram</label>
+            <label class="chip"><input type="checkbox" value="twitter"> X (Twitter)</label>
+            <label class="chip"><input type="checkbox" value="whatsapp"> WhatsApp groups</label>
+          </div></div>
+        <div class="field"><span class="field-label">When should they go out? <em>(one post per time)</em></span>
+          <div class="time-row" id="gen-times"></div>
+          <button class="link-btn link-sm" type="button" id="gen-add-time">+ Add another post</button></div>
+        <label class="field gen-video-len" id="gen-video-len" hidden><span>Video length</span>
+          <span class="duration-field"><input type="number" id="gen-video-seconds" min="5" max="60" step="1" value="5"
+            inputmode="numeric" aria-label="Video length in seconds"><span>seconds</span></span>
+          <small>5 to 60 seconds. Each video is at most this long.</small></label>
+        <div class="gen-video-opts" id="gen-video-opts" hidden>
+          <label class="field"><span>Video style</span>
+            <select id="gen-video-style">
+              <option value="social" selected>Social clip: Claude picks the format</option>
+              <option value="capability_drop">Capability drop (“X can now…”)</option>
+              <option value="use_case">Use-case story</option>
+              <option value="micro_loop">Micro-loop (square, loops, no voice, up to 12 s)</option>
+              <option value="launch">Launch film (headline scenes)</option>
+            </select></label>
+          <label class="field"><span>Voice-over</span>
+            <select id="gen-video-voice">
+              <option value="Charon" selected>Charon: informative, calm</option>
+              <option value="Kore">Kore: firm, confident</option>
+              <option value="Puck">Puck: upbeat</option>
+              <option value="Aoede">Aoede: breezy, friendly</option>
+              <option value="Fenrir">Fenrir: excitable, energetic</option>
+              <option value="Leda">Leda: youthful</option>
+              <option value="Zephyr">Zephyr: bright</option>
+              <option value="Orus">Orus: firm, steady</option>
+              <option value="none">No voice-over</option>
+            </select></label>
+          <label class="check gen-sfx"><input type="checkbox" id="gen-video-sfx"> Add sound effects (whoosh, pop, click)</label>
+        </div>
+        <p class="hint" id="gen-hint"></p>
+        <div class="form-error" id="gen-error" role="alert" hidden></div>
+        <div class="gen-actions">
+          <button class="btn btn-primary" type="submit" id="gen-submit">Make posts</button>
+        </div>
+      </form>
+
       <div id="feed-status"></div>
-      <div id="feed-list" class="feed-grid"></div>
+      <div id="feed-list" class="draft-list"></div>
     </section>
 
     <!-- QUEUE: what goes out and when ------------------------------------------------>
     <section class="view" id="view-queue" hidden>
       <div class="hero hero-row">
-        <div><h1>Queue</h1><p>Everything that goes out in the next 7 days: posts you kept and your repeating schedules.</p></div>
+        <div><h1>Queue</h1><p>Everything this brand has going out in the next 7 days: scheduled posts and repeating schedules.</p></div>
         <button class="btn btn-ghost btn-sm" id="queue-refresh" type="button">Refresh</button>
       </div>
       <div id="queue-list"></div>
     </section>
 
-    <!-- BRAND: one-time setup + the posting agent ------------------------------------->
+    <!-- BRANDS: several per login ----------------------------------------------------->
     <section class="view" id="view-brand" hidden>
       <div class="hero">
-        <h1 id="brand-title">Your brand</h1>
-        <p>Paste your website once. We learn what you sell, who it's for and how you sound, and every post uses it.</p>
+        <h1 id="brand-title">Your brands</h1>
+        <p>Paste a brand's website once. We learn what it sells, who it's for and how it sounds, and its posts use it.</p>
       </div>
+      <div class="brand-chips" id="brand-chips" aria-label="Saved brands"></div>
+
       <div class="card brand-analyze">
-        <label class="field"><span>Your website</span>
+        <label class="field"><span id="brand-website-label">Website</span>
           <div class="input-row">
             <input type="text" id="brand-website" placeholder="https://yourbrand.com" maxlength="500" autocomplete="url">
-            <button class="btn btn-primary" type="button" id="brand-analyze">Read my website</button>
+            <button class="btn btn-primary" type="button" id="brand-analyze">Read the website</button>
           </div>
-          <small id="brand-analyze-hint">Takes about half a minute. You can edit everything before saving.</small>
+          <small>Takes about half a minute. You can edit everything before saving.</small>
         </label>
         <div class="form-error" id="brand-analyze-error" role="alert" hidden></div>
       </div>
 
-      <form id="brand-form" class="brand-grid" novalidate hidden>
-        <div class="card stack">
-          <div class="card-head"><span class="step-no">1</span><h2>Brand profile</h2></div>
-          <div class="row-2">
-            <label class="field"><span>Brand name</span><input type="text" id="bf-name" maxlength="120" required></label>
-            <label class="field"><span>Website</span><input type="text" id="bf-website" maxlength="500"></label>
-          </div>
-          <label class="field"><span>What you sell</span>
-            <textarea id="bf-product" maxlength="600" rows="2"></textarea></label>
-          <label class="field"><span>Who it's for</span><input type="text" id="bf-audience" maxlength="400"></label>
-          <label class="field"><span>How you sound</span><input type="text" id="bf-voice" maxlength="300" placeholder="e.g. friendly, plain-spoken, a little playful"></label>
-          <label class="field"><span>Facts posts may use <em>(one per line)</em></span>
-            <textarea id="bf-facts" rows="4"></textarea>
-            <small>Posts only claim what's listed here, so nothing about your product is made up.</small></label>
-          <label class="field"><span>Themes to post about <em>(one per line)</em></span>
-            <textarea id="bf-pillars" rows="4"></textarea>
-            <small>The agent takes turns through these, so your feed never repeats itself.</small></label>
-          <label class="field"><span>Competitors <em>(comma separated, never named in posts)</em></span>
-            <input type="text" id="bf-competitors"></label>
-          <label class="field"><span>Never say <em>(optional)</em></span>
-            <input type="text" id="bf-avoid" maxlength="600" placeholder="e.g. no discounts, no medical claims"></label>
-          <label class="check"><input type="checkbox" id="bf-use"> Write every post as this brand (Create page and schedules too)</label>
+      <form id="brand-form" class="card stack brand-form" novalidate hidden>
+        <div class="row-2">
+          <label class="field"><span>Brand name</span><input type="text" id="bf-name" maxlength="120" required></label>
+          <label class="field"><span>Website</span><input type="text" id="bf-website" maxlength="500"></label>
         </div>
-
-        <div class="card stack">
-          <div class="card-head"><span class="step-no">2</span><h2>Posting agent</h2></div>
-          <label class="switch-row"><input type="checkbox" id="ag-enabled">
-            <span><strong>Make posts for me every day</strong><small>Each evening the agent makes tomorrow's posts and puts them in your feed.</small></span></label>
-          <label class="switch-row"><input type="checkbox" id="ag-auto">
-            <span><strong>Post without asking me</strong><small>Skips the feed: posts go straight into the queue.</small></span></label>
-          <div class="row-2">
-            <label class="field"><span>Posts per day</span>
-              <select id="ag-count"><option value="1">1</option><option value="2">2</option><option value="3">3</option></select></label>
-            <label class="field"><span>Make tomorrow's posts at</span><input type="time" id="ag-generate" value="20:00"></label>
-          </div>
-          <div class="field"><span class="field-label">Posting times</span>
-            <div class="time-row" id="ag-times">
-              <input type="time" value="10:00" aria-label="Posting time 1">
-              <input type="time" value="13:00" aria-label="Posting time 2">
-              <input type="time" value="18:00" aria-label="Posting time 3">
-            </div></div>
-          <div class="field"><span class="field-label">Post to</span>
-            <div class="chip-row" id="ag-platforms">
-              <label class="chip"><input type="checkbox" value="linkedin"> LinkedIn</label>
-              <label class="chip"><input type="checkbox" value="instagram"> Instagram</label>
-              <label class="chip"><input type="checkbox" value="twitter"> X (Twitter)</label>
-              <label class="chip"><input type="checkbox" value="whatsapp"> WhatsApp groups</label>
-            </div>
-            <small class="hint hint-tight">Instagram posts always need an image.</small></div>
-          <label class="field"><span>Images</span>
-            <select id="ag-image"><option value="auto">Design an image for each post</option><option value="none">Text only</option></select></label>
-          <p class="hint" id="ag-tz"></p>
-        </div>
-
-        <div class="brand-save">
-          <div class="form-error" id="brand-error" role="alert" hidden></div>
-          <button class="btn btn-primary btn-lg" type="submit" id="brand-save">Save brand</button>
+        <label class="field"><span>What it sells</span>
+          <textarea id="bf-product" maxlength="600" rows="2"></textarea></label>
+        <label class="field"><span>Who it's for</span><input type="text" id="bf-audience" maxlength="400"></label>
+        <label class="field"><span>How it sounds</span><input type="text" id="bf-voice" maxlength="300" placeholder="e.g. friendly, plain-spoken, a little playful"></label>
+        <label class="field"><span>Facts posts may use <em>(one per line)</em></span>
+          <textarea id="bf-facts" rows="4"></textarea>
+          <small>Posts only claim what's listed here, so nothing about the product is made up.</small></label>
+        <label class="field"><span>Themes to post about <em>(one per line)</em></span>
+          <textarea id="bf-pillars" rows="4"></textarea>
+          <small>The feed takes turns through these, so posts don't repeat themselves.</small></label>
+        <label class="field"><span>Competitors <em>(comma separated, never named in posts)</em></span>
+          <input type="text" id="bf-competitors"></label>
+        <label class="field"><span>Never say <em>(optional)</em></span>
+          <input type="text" id="bf-avoid" maxlength="600" placeholder="e.g. no discounts, no medical claims"></label>
+        <label class="check"><input type="checkbox" id="bf-use"> Write every post for this brand in its voice (Create page and schedules too)</label>
+        <div class="form-error" id="brand-error" role="alert" hidden></div>
+        <div class="brand-actions">
+          <button class="btn btn-danger" type="button" id="brand-delete" hidden>Delete brand</button>
+          <button class="btn btn-primary" type="submit" id="brand-save">Save brand</button>
         </div>
       </form>
     </section>
@@ -272,8 +300,8 @@
                   </select>
                 </label>
                 <label class="field"><span>Duration (seconds)</span>
-                  <input type="number" name="video_max_seconds" min="10" max="60" step="1" value="30" inputmode="numeric" required>
-                  <small>10 to 60 seconds. The video is at most this long.</small>
+                  <input type="number" name="video_max_seconds" min="5" max="60" step="1" value="5" inputmode="numeric" required>
+                  <small>5 to 60 seconds. The video is at most this long.</small>
                 </label>
               </div>
               <label class="field"><span>Video style</span>

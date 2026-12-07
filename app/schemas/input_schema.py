@@ -64,7 +64,7 @@ class ContentPreferences(BaseModel):
     # Motion-graphics video written by Claude Code and rendered locally (takes several minutes).
     video_mode: Literal["none", "generate"] = "none"
     video_aspect: Literal["16x9", "9x16", "1x1"] = "16x9"
-    video_max_seconds: int = Field(default=30, ge=10, le=60)
+    video_max_seconds: int = Field(default=5, ge=5, le=60)  # 5 s default: short clips for feeds
     video_voice: Optional[VideoVoice] = None  # None = the server default (VIDEO_VOICE)
     video_style: Optional[VideoStyle] = None  # None = the server default (VIDEO_STYLE)
     video_sfx: Optional[bool] = None  # sound effects; None = the server default (VIDEO_SFX)

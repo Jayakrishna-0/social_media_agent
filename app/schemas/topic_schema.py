@@ -12,6 +12,7 @@ from app.schemas.post_schema import utcnow
 class TopicRecord(BaseModel):
     topic_id: str
     user_id: Optional[str] = None  # owner
+    brand_id: Optional[str] = None
     name: str
     topic_key: str
     description: Optional[str] = None

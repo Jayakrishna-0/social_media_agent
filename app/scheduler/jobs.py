@@ -16,6 +16,7 @@ from app.utils.logger import get_logger
 if TYPE_CHECKING:
     from app.agents.orchestrator import OrchestratorAgent
     from app.auth.users import UserStore
+    from app.storage.brand_store import BrandStore
     from app.scheduler.schedule_manager import ScheduleManager
 
 log = get_logger(__name__)
@@ -33,11 +34,12 @@ def alternate_run(prefs: ContentPreferences, run_index: int) -> ContentPreferenc
 
 class ScheduledJobRunner:
     def __init__(self, settings: Settings, orchestrator: "OrchestratorAgent", manager: "ScheduleManager",
-                 users: Optional["UserStore"] = None):
+                 users: Optional["UserStore"] = None, brands: Optional["BrandStore"] = None):
         self.settings = settings
         self.orchestrator = orchestrator
         self.manager = manager
         self.users = users
+        self.brands = brands
         self._locks: dict[str, asyncio.Lock] = {}
 
     async def run(self, schedule_id: str, slot_id: str) -> Optional[ExecutionRecord]:
@@ -70,7 +72,16 @@ class ScheduledJobRunner:
             log.warning("Schedule %s belongs to unknown user %s; pausing it", schedule_id, owner_id)
             await self.manager.pause(schedule_id)
             return None
-        with as_user(owner.context()):
+        ctx = owner.context()
+        if schedule.brand_id:  # post as the schedule's brand: its own accounts and groups
+            brand = await self.brands.get(schedule.brand_id, user_id=owner.user_id) if self.brands else None
+            if brand is None:
+                log.warning("Schedule %s belongs to deleted brand %s; pausing it", schedule_id, schedule.brand_id)
+                await self.manager.pause(schedule_id)
+                return None
+            from app.storage.brand_store import BrandStore
+            ctx = BrandStore.context(ctx, brand)
+        with as_user(ctx):
             return await self._run_as_owner(schedule, schedule_id, slot_id)
 
     async def _run_as_owner(self, schedule, schedule_id: str, slot_id: str) -> Optional[ExecutionRecord]:

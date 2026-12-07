@@ -20,7 +20,7 @@ from app.agents.orchestrator import ApprovalError
 from app.api import agent, auth, brand, connectors, health, media, posts, schedules, topics, whatsapp
 from app.auth.context import NoUserContextError
 from app.config import Settings, get_settings
-from app.dependencies import CSRF_HEADER, HTTP_422, AppContainer, build_container, get_current_user
+from app.dependencies import BRAND_HEADER, CSRF_HEADER, HTTP_422, AppContainer, build_container, get_current_user
 from app.integrations.base_connector import UnsupportedOperationError
 from app.integrations.whatsapp_group_manager import UnknownGroupError
 from app.scheduler.schedule_manager import ScheduleNotFoundError, ScheduleValidationError
@@ -116,7 +116,7 @@ def create_app(settings: Optional[Settings] = None, container: Optional[AppConta
             CORSMiddleware,
             allow_origins=settings.cors_origins,
             allow_methods=["GET", "POST", "PUT", "DELETE"],
-            allow_headers=["X-API-Key", "Content-Type", CSRF_HEADER],
+            allow_headers=["X-API-Key", "Content-Type", CSRF_HEADER, BRAND_HEADER],
             allow_credentials=True,
         )
     register_exception_handlers(app)

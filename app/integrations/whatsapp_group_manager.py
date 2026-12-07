@@ -3,14 +3,15 @@
 Only groups that were returned by the connected integration can be selected, so group ids
 are never invented. Only groups that are both selected and enabled can receive posts.
 
-Two users can be members of the same group, so records are stored under "<user_id>:<group_id>"
-(the owner account keeps the plain group id used before accounts existed).
+Two users (or two brands of one user) can be members of the same group, so records are stored under
+"<scope>:<group_id>", the scope being the user (default brand) or the brand; the owner's default
+brand keeps the plain group id used before accounts existed.
 """
 from __future__ import annotations
 
 from typing import Iterable, Optional
 
-from app.auth.context import OWNER_USER_ID, current_user_or_none, owner_of
+from app.auth.context import OWNER_USER_ID, current_user_or_none, visible
 from app.integrations.base_connector import GroupCapableConnector, UnsupportedOperationError
 from app.schemas.connector_schema import GroupDiscoveryResponse, WhatsAppGroup
 from app.schemas.post_schema import utcnow
@@ -25,18 +26,25 @@ class UnknownGroupError(KeyError):
     pass
 
 
-def _user_id() -> str:
+def _scope() -> str:
     user = current_user_or_none()
-    return user.user_id if user else OWNER_USER_ID
+    return user.scope_id if user else OWNER_USER_ID
 
 
-def _key(user_id: str, group_id: str) -> str:
-    return group_id if user_id == OWNER_USER_ID else f"{user_id}:{group_id}"
+def _key(scope: str, group_id: str) -> str:
+    return group_id if scope == OWNER_USER_ID else f"{scope}:{group_id}"
 
 
-def _mine(items: Items, user_id: str) -> dict[str, dict]:
-    """This user's records, by group id."""
-    return {raw["group_id"]: raw for raw in items.values() if owner_of(raw) == user_id and "group_id" in raw}
+def _mine(items: Items, _scope_unused: str = "") -> dict[str, dict]:
+    """The current user's (and brand's) records, by group id."""
+    return {raw["group_id"]: raw for raw in items.values() if visible(raw) and "group_id" in raw}
+
+
+def _owner_fields() -> dict:
+    user = current_user_or_none()
+    if user is None:
+        return {"user_id": OWNER_USER_ID, "brand_id": None}
+    return {"user_id": user.user_id, "brand_id": None if user.default_brand else user.brand_id}
 
 
 class WhatsAppGroupManager:
@@ -52,19 +60,20 @@ class WhatsAppGroupManager:
             return GroupDiscoveryResponse(supported=False, groups=await self.list_known(), message=str(exc))
         now = utcnow()
         seen = {g.group_id for g in discovered}
-        user_id = _user_id()
+        scope = _scope()
+        owner = _owner_fields()
 
         def op(items: Items) -> None:
-            mine = _mine(items, user_id)
+            mine = _mine(items)
             for group in discovered:
                 existing = mine.get(group.group_id)
                 record = (WhatsAppGroup.model_validate(existing) if existing
                           else WhatsAppGroup(group_id=group.group_id, name=group.name))
-                record.user_id = user_id
+                record.user_id, record.brand_id = owner["user_id"], owner["brand_id"]
                 record.name = group.name
                 record.last_seen_at = now
                 record.available = True
-                items[_key(user_id, group.group_id)] = to_record(record)
+                items[_key(scope, group.group_id)] = to_record(record)
             for gid, raw in mine.items():
                 if gid not in seen and raw.get("available", True):
                     raw["available"] = False
@@ -74,9 +83,8 @@ class WhatsAppGroupManager:
         return GroupDiscoveryResponse(supported=True, groups=await self.list_known(), message=message)
 
     async def list_known(self) -> list[WhatsAppGroup]:
-        user_id = _user_id()
         groups = [WhatsAppGroup.model_validate(r) for r in await self.storage.list(Collection.WHATSAPP_GROUPS)
-                  if owner_of(r) == user_id]
+                  if visible(r)]
         return sorted(groups, key=lambda g: g.name.lower())
 
     async def list_selected(self) -> list[WhatsAppGroup]:
@@ -84,10 +92,9 @@ class WhatsAppGroupManager:
 
     async def select(self, group_ids: Iterable[str], replace: bool = False) -> list[WhatsAppGroup]:
         wanted = list(dict.fromkeys(group_ids))
-        user_id = _user_id()
 
         def op(items: Items) -> None:
-            mine = _mine(items, user_id)
+            mine = _mine(items)
             unknown = [g for g in wanted if g not in mine]
             if unknown:
                 raise UnknownGroupError(f"Unknown group id(s) {unknown}; run discovery and choose from returned groups")
@@ -101,10 +108,8 @@ class WhatsAppGroupManager:
         return await self.list_selected()
 
     async def update(self, group_id: str, enabled: Optional[bool], selected: Optional[bool]) -> WhatsAppGroup:
-        user_id = _user_id()
-
         def op(items: Items) -> WhatsAppGroup:
-            raw = _mine(items, user_id).get(group_id)
+            raw = _mine(items).get(group_id)
             if raw is None:
                 raise UnknownGroupError(group_id)
             group = WhatsAppGroup.model_validate(raw)
@@ -123,11 +128,10 @@ class WhatsAppGroupManager:
         return await self.update(group_id, enabled=None, selected=False)
 
     async def clear(self) -> int:
-        """Forget every saved group of the current user (used when WhatsApp is disconnected)."""
-        user_id = _user_id()
+        """Forget every saved group of the current user and brand (used when WhatsApp is disconnected)."""
 
         def op(items: Items) -> int:
-            keys = [k for k, raw in items.items() if owner_of(raw) == user_id]
+            keys = [k for k, raw in items.items() if visible(raw)]
             for k in keys:
                 del items[k]
             return len(keys)

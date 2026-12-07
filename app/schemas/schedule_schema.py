@@ -232,6 +232,7 @@ class LastExecution(BaseModel):
 class ScheduleRecord(BaseModel):
     schedule_id: str
     user_id: Optional[str] = None  # owner; scheduled runs post as this user
+    brand_id: Optional[str] = None  # ...and as this brand (None = the default brand)
     # None when the schedule was created with a future start from POST /api/posts/create.
     source_execution_id: Optional[str] = None
     topic_id: Optional[str] = None
