@@ -107,15 +107,14 @@ function previewSlide(platform, { name, text, media, placeholder, note, textNode
   const own = media?.dataset?.frame;  // a video keeps the shape it was rendered in
   const css = own || `${format.width} / ${format.height}`;
   const frame = h("div", { class: "pv-media" }, media || h("span", { class: "pv-placeholder" }, placeholder || "No image"),
-    h("span", { class: "pv-ratio" }, own ? `video · ${own.replace(" / ", ":")}` : `${format.ratio} · ${dims(format)}`));
+);
   frame.style.aspectRatio = css;
   frame.style.setProperty("--pv-ratio", String(frameRatio(css)));  // the frame never grows taller than the panel allows
-  const head = h("div", { class: "pv-head" }, platformBadge(platform),
-    h("div", {}, h("strong", {}, name || "Your brand"), h("small", {}, `${PLATFORMS[platform].label} · ${format.label}`)));
+  const head = h("div", { class: "pv-head" }, platformBadge(platform), h("strong", {}, PLATFORMS[platform].label.replace(" (Twitter)", "")));  // the logo and its name, centred
   const body = textNode || h("div", { class: "pv-text" }, text || "");
   const extra = note ? h("p", { class: "pv-note" }, note) : null;
   // each network puts the picture and the words in its own order
-  const parts = platform === "instagram" ? [head, frame, body, extra] : platform === "whatsapp" ? [frame, body, extra] : [head, body, frame, extra];
+  const parts = platform === "instagram" || platform === "whatsapp" ? [head, frame, body, extra] : [head, body, frame, extra];  // the logo is always first
   return h("div", { class: `pv-card pv-${platform}` }, ...parts.filter(Boolean));
 }
 
@@ -128,8 +127,8 @@ function previewShell(platforms, active, { onSelect, slide, formats }) {
       const f = formatOf(p, formats);
       return h("button", {
         type: "button", role: "tab", class: "pv-tab", "aria-selected": String(p === active),
-        title: `${PLATFORMS[p].label}: ${f.ratio}, ${dims(f)}`, onclick: () => onSelect(p),
-      }, platformBadge(p), h("span", {}, PLATFORMS[p].label), h("small", {}, f.ratio));
+        title: PLATFORMS[p].label, "aria-label": PLATFORMS[p].label, onclick: () => onSelect(p),
+      }, platformBadge(p));  // logo only; the full details show on hover
     }));
   tabs.addEventListener("keydown", (event) => {
     if (event.key === "ArrowRight") { event.preventDefault(); go(1); }
@@ -281,93 +280,24 @@ function platformPreview(record, { editable = false, onRecord = null } = {}) {
     return h("label", { class: "pv-format" }, h("span", {}, `${PLATFORMS[platform].label} image format`), select);
   }
 
-  /* ----- image model of this post (applies to the next Regenerate / Apply edit; nothing changes until one succeeds) */
-  function modelRow() {
-    const select = modelSelect(pickedKey(), { disabled: busy !== null });
-    if (!select) return null;
-    select.addEventListener("change", () => { picked = select.value; error = ""; render(); });
-    const info = modelInfo(pickedKey());
-    const made = modelLabel(current.image_provider, current.image_model);
-    const bits = [made ? `This picture: ${made}.` : "",
-      info.editable ? "Can edit pictures." : `Cannot edit pictures${info.reason ? `: ${info.reason.replace(/\.$/, "")}` : ""}. Edit image will say so; it never redraws instead.`,
-      info.ratios.length ? `Native shapes: ${info.ratios.join(", ")}; other shapes are fitted to the channel size.` : ""].filter(Boolean);
-    return h("label", { class: "pv-model" }, h("span", {}, "Image model"), select,
-      h("small", { class: "pv-model-note" }, bits.join(" ")),
-      picked !== null && picked !== savedKey() ? h("small", { class: "pv-model-note" }, "Applies to the next Regenerate image or Apply edit.") : null);
-  }
-
-  /* ----- edit image panel */
-  function imagePanel() {
-    const lock = busy !== null;
-    const info = modelInfo(pickedKey());
-    const unsupported = !info.editable;
-    const apply = () => {
-      const instruction = imageInstruction.value.trim();
-      if (instruction.length < 3) { error = "Tell the AI what to change in the image."; render(); return; }
-      run("editImage", () => send("edit-image", { instruction, ...choice() }), "Image updated").then((ok) => { if (ok) imageInstruction.value = ""; });
-    };
-    // an explicit, labelled alternative: a NEW picture from the instruction (never passed off as an edit)
-    const redraw = () => {
-      const instruction = imageInstruction.value.trim();
-      if (instruction.length < 3) { error = "Tell the AI what to change in the image."; render(); return; }
-      run("image", () => send("regenerate-image", { suggestion: instruction, ...choice() }), "New image ready (redrawn, not edited)");
-    };
-    return h("div", { class: "pv-panel" },
-      h("label", { class: "field" }, h("span", {}, "What should change in the image?"), imageInstruction,
-        h("small", {}, "Your current picture is edited, not redrawn. You can go back to any earlier picture below.")),
-      withChips(imageInstruction, IMAGE_EDIT_IDEAS, lock),
-      unsupported ? h("div", { class: "banner banner-warn" }, h("div", {}, h("strong", {}, "Editing is not available with this image model"),
-        h("span", {}, `${info.reason || "This model cannot edit pictures."} Pick a model that can edit pictures, redraw the picture from your instruction, or upload your own.`))) : null,
-      h("div", { class: "pv-panel-actions" },
-        unsupported ? button("image", "Redraw as a new picture instead", redraw, "btn-ghost", "Designing…") : null,
-        button("upload", "Upload my own", () => fileInput.click(), "btn-ghost", "Uploading…"),
-        h("button", { type: "button", class: "btn btn-primary btn-sm", disabled: lock || unsupported, "aria-busy": String(busy === "editImage"), onclick: apply },
-          ...(busy === "editImage" ? spin("Editing…") : ["Apply edit"]))));
-  }
-
-  /* ----- edit content panel */
-  function contentPanel(platform, payload) {
-    const lock = busy !== null;
-    const parts = splitPostText(payload.text);
-    const d = drafts[platform] || (drafts[platform] = {
-      title: current.content_headline || "", caption: parts.caption, tags: parts.tags.join(" "), cta: current.preferences?.call_to_action || "",
-      desc: current.content_descriptions?.[platform] || current.content_description || "",
+  /* ----- edit the post text right in the preview (saved when you click away) */
+  function inlineText(platform, payload) {
+    const box = h("textarea", { class: "pv-text pv-inline", rows: "6", maxlength: "6000", "aria-label": `${PLATFORMS[platform].label} post text`, disabled: busy !== null });
+    box.value = payload.text || "";
+    const fit = () => { box.style.height = "auto"; box.style.height = `${box.scrollHeight + 2}px`; };
+    box.addEventListener("input", fit);
+    requestAnimationFrame(fit);
+    box.addEventListener("change", () => {
+      const parts = splitPostText(box.value);
+      if (!parts.caption.trim()) { error = "The post text cannot be empty."; render(); return; }
+      run("saveText", () => send("content", {
+        platform, caption: parts.caption, hashtags: parts.tags, title: current.content_headline || null,
+        call_to_action: current.preferences?.call_to_action || null,
+        description: current.content_descriptions?.[platform] || current.content_description || "",
+      }, "PUT"), `${PLATFORMS[platform].label} post saved`);
     });
-    const field = (label, key, node) => {
-      node.value = d[key];
-      node.addEventListener("input", () => { d[key] = node.value; });
-      return h("label", { class: "field" }, h("span", {}, label), node);
-    };
-    const caption = h("textarea", { rows: "8", maxlength: "6000", "aria-label": `${PLATFORMS[platform].label} caption` });
-    const save = () => {
-      const tags = d.tags.split(/[\s,]+/).filter(Boolean);
-      if (!d.caption.trim()) { error = "The caption cannot be empty."; render(); return; }
-      run("saveText", () => send("content", { platform, caption: d.caption, hashtags: tags, title: d.title || null, call_to_action: d.cta || null, description: d.desc }, "PUT"),
-        `${PLATFORMS[platform].label} post saved`).then((ok) => { if (ok) delete drafts[platform]; });
-    };
-    const applyAi = () => {
-      const instruction = contentInstruction.value.trim();
-      if (instruction.length < 3) { error = "Tell the AI what to change in the post."; render(); return; }
-      run("editText", () => send("edit-content", { instruction }), "Post updated").then((ok) => {
-        if (ok) { contentInstruction.value = ""; for (const key of Object.keys(drafts)) delete drafts[key]; }
-      });
-    };
-    return h("div", { class: "pv-panel" },
-      h("p", { class: "pv-hint" }, `This is the ${PLATFORMS[platform].label} version. Every channel keeps its own text; your edits stay when you switch channel.`),
-      field("Headline", "title", h("input", { type: "text", maxlength: "200", "aria-label": "Headline" })),
-      field(`Main caption for ${PLATFORMS[platform].label}`, "caption", caption),
-      field("Description", "desc", h("textarea", { rows: "2", maxlength: "400", "aria-label": "Description", placeholder: "One short sentence describing the post and its picture" })),
-      h("small", { class: "pv-hint" }, "The description is the picture's description (LinkedIn alt text) and guides the image. It is not added to the caption."),
-      h("div", { class: "row-2" },
-        field("Hashtags", "tags", h("input", { type: "text", maxlength: "400", placeholder: "#tag #another", "aria-label": "Hashtags" })),
-        field("Call to action", "cta", h("input", { type: "text", maxlength: "200", placeholder: "e.g. Book a demo", "aria-label": "Call to action" }))),
-      h("div", { class: "pv-panel-actions" },
-        button("saveText", `Save ${PLATFORMS[platform].label} post`, save, "btn-primary", "Saving…")),
-      h("div", { class: "pv-divider" }, h("span", {}, "or ask the AI to change it")),
-      h("label", { class: "field" }, h("span", {}, "What should change?"), contentInstruction,
-        h("small", {}, "Changes every channel's post and keeps the rest as it is.")),
-      withChips(contentInstruction, CONTENT_EDIT_IDEAS, lock),
-      h("div", { class: "pv-panel-actions" }, button("editText", "Apply with AI", applyAi, "btn-primary", "Changing…")));
+    return h("div", { class: "pv-inline-wrap" }, box,
+      h("small", { class: "pv-inline-hint" }, "✎ You can edit this text directly. Click it, make your changes and click outside to save."));
   }
 
   /* ----- Step 5A: approve the written content, Step 5B: create the image from it */
@@ -418,7 +348,7 @@ function platformPreview(record, { editable = false, onRecord = null } = {}) {
         button("noimage", "Post without an image", () => {
           if (confirm("Post without an image? You can restore an earlier picture from the image versions.")) run("noimage", () => send("remove-image"), "The post has no image now");
         }, "btn-primary", "Removing…")) : null,
-      has && drawn ? h("p", { class: "pv-hint" }, "Edit image changes the current picture; Regenerate designs a new one. Every picture stays in the image versions.") : null);
+      has && drawn ? h("p", { class: "pv-hint" }, "Regenerate designs a new picture. Every picture stays in the image versions.") : null);
   }
 
   function stepBar() {
@@ -502,7 +432,7 @@ function platformPreview(record, { editable = false, onRecord = null } = {}) {
         loadImage(media, slides[slideIndex]);
       }
       return previewSlide(platform, {
-        name, media, text: payload.text, note: notes.join(" "), format: formatOf(platform, formats),
+        name, media, text: payload.text, textNode: editable ? inlineText(platform, payload) : null, note: notes.join(" "), format: formatOf(platform, formats),
         placeholder: current.image_status === "FAILED" ? "The image could not be made" : "No image",
       });
     };
@@ -510,9 +440,7 @@ function platformPreview(record, { editable = false, onRecord = null } = {}) {
     const payload = payloads[active];
     const lock = busy !== null;
     const actions = editable ? h("div", { class: "pv-actions", role: "group", "aria-label": "Change this post" },
-      button("editImageToggle", panel === "image" ? "Close image editor" : "Edit image", () => { panel = panel === "image" ? null : "image"; error = ""; render(); }),
       button("image", "Regenerate image", () => run("image", () => send("regenerate-image", { suggestion: idea(), ...choice() }), "New image ready"), "btn-ghost", "Designing…"),
-      button("editContentToggle", panel === "content" ? "Close content editor" : "Edit content", () => { panel = panel === "content" ? null : "content"; error = ""; render(); }),
       button("text", "Regenerate content", () => run("text", () => send("regenerate-content", { suggestion: idea() }), "New content ready"), "btn-ghost", "Writing…")) : null;
     // replaceChildren() would print "null" for an empty part, so drop the empty ones
     root.replaceChildren(...[
@@ -522,19 +450,16 @@ function platformPreview(record, { editable = false, onRecord = null } = {}) {
       carouselControls(),
       ...imageWarnings.map((w) => h("div", { class: "banner banner-warn" }, h("div", {}, h("span", {}, w)))),
       editable ? stepBar() : null,
-      editable ? formatRow(active) : null,
-      editable ? modelRow() : null,
+      null,
       editable ? h("div", { class: "pv-steps", role: "group", "aria-label": "Create the image" },
         button("creativeToggle", panel === "creative" ? "Close image creative" : "Image creative", () => { panel = panel === "creative" ? null : "creative"; error = ""; render(); }, panel === "creative" ? "btn-ghost" : "btn-primary")) : null,
       actions,
       editable ? h("label", { class: "field pv-ideas" }, h("span", {}, "Your ideas for Regenerate ", h("em", {}, "(optional)")), ideas,
-        h("small", {}, "Regenerate follows your ideas first. Leave it empty for a fresh version. Changing the text keeps your image, and the other way round.")) : null,
+        h("small", {}, "Regenerate follows your ideas first. Leave it empty for a fresh version. To edit the text, click it in the preview above.")) : null,
       editable ? withChips(ideas, IDEAS, lock) : null,
       busy && BUSY_TEXT[busy] ? h("div", { class: "banner banner-info", role: "status" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("div", {}, h("span", {}, BUSY_TEXT[busy]))) : null,
       error ? h("div", { class: "form-error", role: "alert" }, error) : null,
       editable && panel === "creative" ? creativePanel() : null,
-      editable && panel === "image" ? imagePanel() : null,
-      editable && panel === "content" ? contentPanel(active, payload) : null,
       ...(editable ? versions(active) : []),
       editable ? fileInput : null].filter(Boolean));
   }
@@ -552,9 +477,9 @@ function draftPreview({ platforms, formats, text, upload, imageKind, videoAspect
     const slide = (platform) => {
       const format = formatOf(platform, formats);
       let media = null;
-      let placeholder = imageKind === "none" ? "Text only" : `Your ${imageKind} is made at ${dims(format)}`;
+      let placeholder = imageKind === "none" ? "Text only" : `Your ${imageKind} is made for this channel`;
       if (videoAspect) {
-        media = h("span", { class: "pv-placeholder" }, `Video · ${videoAspect.replace("x", ":")} (made after the text)`);
+        media = h("span", { class: "pv-placeholder" }, "Your video is made after the text");
         media.dataset.frame = VIDEO_FRAME[videoAspect];
       } else if (upload) {
         media = h("img", { class: "pv-img", alt: "Your image", src: upload });

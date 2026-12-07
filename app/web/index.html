@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Social Post Studio</title>
+  <title>Fyndo Social Media Publisher</title>
   <link rel="stylesheet" href="/static/styles.css">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='32' y2='32' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0' stop-color='%236d28d9'/%3E%3Cstop offset='1' stop-color='%23db2777'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8' fill='url%28%23g%29'/%3E%3Cpath d='M21.5 9.5h-8a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7h-8' fill='none' stroke='white' stroke-width='3.2' stroke-linecap='round'/%3E%3Ccircle cx='24' cy='9.5' r='2' fill='%23fde68a'/%3E%3C/svg%3E">
   <script src="/static/preview.js" defer></script>
@@ -12,24 +12,29 @@
 <body class="logged-out">
   <header class="topbar">
     <div class="topbar-inner">
-      <a class="brand" href="#create" aria-label="Social Post Studio home">
-        <span class="brand-mark" aria-hidden="true">
-          <svg class="logo" viewBox="0 0 32 32" width="30" height="30" aria-hidden="true"><defs><linearGradient id="logo-grad-top" x1="0" y1="0" x2="32" y2="32" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#6d28d9"/><stop offset="1" stop-color="#db2777"/></linearGradient></defs><rect width="32" height="32" rx="8" fill="url(#logo-grad-top)"/><path d="M21.5 9.5h-8a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7h-8" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round"/><circle cx="24" cy="9.5" r="2" fill="#fde68a"/></svg>
-        </span>
-        <span>Social Post Studio</span>
+      <a class="brand" href="#create" aria-label="Fyndo Social home">
+        <span class="auth-logo" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22"><path d="M3 10.5v3a1 1 0 0 0 1 1h2.5l5.5 4V5.5l-5.5 4H4a1 1 0 0 0-1 1zM15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+        <span class="brand-name">Fyndo <em>Social</em></span>
       </a>
+      <button class="sidebar-toggle" id="sidebar-toggle" type="button" aria-label="Collapse sidebar" aria-expanded="true">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      </button>
       <nav class="nav" aria-label="Main">
-        <a href="#feed" data-nav="feed">Feed <span class="nav-count" id="feed-count" hidden></span></a>
-        <a href="#queue" data-nav="queue">Queue</a>
-        <a href="#create" data-nav="create">Create</a>
-        <a href="#posts" data-nav="posts">Posts</a>
-        <a href="#schedules" data-nav="schedules">Schedules</a>
-        <a href="#brand" data-nav="brand">Brand</a>
-        <a href="#connections" data-nav="connections">Connections</a>
+        <a href="#feed" data-nav="feed"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16M4 10h16M4 15h10M4 20h6"/></svg><span class="nav-text"><strong>Feed <span class="nav-count" id="feed-count" hidden></span></strong><small>Fresh posts from your agent</small></span></a>
+        <a href="#queue" data-nav="queue"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg><span class="nav-text"><strong>Queue</strong><small>What goes out and when</small></span></a>
+        <a href="#create" data-nav="create"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="M18.5 3.5a2.1 2.1 0 0 1 3 3L12 16l-4 1 1-4z"/></svg><span class="nav-text"><strong>Create</strong><small>Research, write and post</small></span></a>
+        <a href="#posts" data-nav="posts"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h8M8 17h5"/></svg><span class="nav-text"><strong>Posts</strong><small>Everything published</small></span></a>
+        <a href="#schedules" data-nav="schedules"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/></svg><span class="nav-text"><strong>Schedules</strong><small>Recurring posts</small></span></a>
+        <a href="#brand" data-nav="brand"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.8-.8 1.8-1.7 0-1.3-1-1.5-1-2.6 0-.9.7-1.7 1.7-1.7H17a4 4 0 0 0 4-4C21 6.4 17 3 12 3z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7.5" r="1"/><circle cx="14.5" cy="7.5" r="1"/></svg><span class="nav-text"><strong>Brand</strong><small>Your voice and look</small></span></a>
+        <a href="#connections" data-nav="connections"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2.5"/><circle cx="5" cy="6" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="18" r="2"/><path d="M6.5 7.2l3.4 3M17.5 7.2l-3.4 3M6.5 16.8l3.4-3M17.5 16.8l-3.4-3"/></svg><span class="nav-text"><strong>Connections</strong><small>Accounts and WhatsApp groups</small></span></a>
       </nav>
       <div class="account" id="account" hidden>
+        <span class="account-avatar" id="account-avatar" aria-hidden="true"></span>
         <span class="account-email" id="account-email"></span>
-        <button class="btn btn-ghost btn-sm" id="logout-button" type="button">Log out</button>
+        <button class="logout-link" id="logout-button" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4M10 16l-4-4 4-4M6 12h10"/></svg>
+          <span>Log out</span>
+        </button>
       </div>
     </div>
   </header>
@@ -134,13 +139,19 @@
 
     <!-- CREATE ------------------------------------------------------------------------>
     <section class="view" id="view-create" hidden>
+      <div class="hero hero-compact hero-row">
+        <div>
+          <h1>Create a post</h1>
+          <p>Research, write, and design a ready-to-publish post for your channels.</p>
+        </div>
+        <button class="btn btn-sm" id="new-post-button" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          New post
+        </button>
+      </div>
 
       <div class="create-grid">
         <form id="create-form" class="stack create-pane" novalidate>
-          <div class="hero hero-compact">
-            <h1>Create a post</h1>
-            <p>Tell us what to post about. We research it, write it, design a poster and publish it to the platforms you pick.</p>
-          </div>
           <!-- 1. Source -->
           <div class="card">
             <div class="card-head"><span class="step-no">1</span><h2>What should the post be about?</h2></div>
@@ -269,9 +280,8 @@
             </label>
             </div>
             <div id="image-settings" class="image-section">
-              <p class="group-label">Size and model</p>
+              <p class="group-label">Size</p>
               <div id="format-picker" class="subpanel format-picker" hidden></div>
-              <div id="image-model-picker" class="subpanel format-picker" hidden></div>
             </div>
           </div>
 
@@ -286,7 +296,7 @@
             </div>
             <div id="video-box" hidden>
               <div class="row-2">
-                <label class="field"><span>Video shape</span>
+                <label class="field" hidden><span>Video shape</span>
                   <select name="video_aspect">
                     <option value="16x9" selected>Landscape 16:9 (LinkedIn, X, YouTube)</option>
                     <option value="1x1">Square 1:1 (feeds)</option>
@@ -430,10 +440,10 @@
         <aside class="result" id="result" aria-live="polite">
           <div class="card result-empty" id="result-empty">
             <div class="empty-art" aria-hidden="true">
-              <svg viewBox="0 0 64 64"><rect x="8" y="10" width="48" height="44" rx="8"/><path d="M18 40l9-12 7 9 5-6 8 9z"/><circle cx="24" cy="22" r="4"/></svg>
+              <svg viewBox="0 0 24 24" width="28" height="28" fill="currentColor"><path d="M12 2l1.8 5.2L19 9l-5.2 1.8L12 16l-1.8-5.2L5 9l5.2-1.8zM19 14l.9 2.6 2.6.9-2.6.9L19 21l-.9-2.6-2.6-.9 2.6-.9zM5 15l.7 2.3L8 18l-2.3.7L5 21l-.7-2.3L2 18l2.3-.7z"/></svg>
             </div>
             <h3>Your post will appear here</h3>
-            <p>You’ll see each step as it happens, then a preview for every platform.</p>
+            <p>Choose a topic and channels on the left, then click Create post to generate your draft. You’ll see each step as it happens.</p>
             <div id="draft-preview" class="draft-preview" aria-label="Preview of your post by channel"></div>
           </div>
           <div id="result-body" hidden></div>
@@ -445,36 +455,51 @@
     <section class="view" id="view-posts" hidden>
       <div class="hero hero-row">
         <div><h1>Posts</h1><p>Everything published from here, newest first.</p></div>
-        <div class="filters">
-          <select id="filter-platform" aria-label="Platform">
-            <option value="">All platforms</option>
-            <option value="linkedin">LinkedIn</option>
-            <option value="whatsapp">WhatsApp</option>
-            <option value="instagram">Instagram</option>
-            <option value="twitter">X (Twitter)</option>
-          </select>
-          <select id="filter-status" aria-label="Status">
-            <option value="">Any status</option>
-            <option value="AWAITING_APPROVAL">Needs approval</option>
-            <option value="COMPLETED">Published</option>
-            <option value="PARTIALLY_COMPLETED">Partly published</option>
-            <option value="FAILED">Failed</option>
-            <option value="RUNNING">In progress</option>
-          </select>
-          <button class="btn btn-ghost btn-sm" id="posts-refresh" type="button">Refresh</button>
-        </div>
+        <a class="btn hero-btn" href="#create"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>New post</a>
       </div>
-      <div id="posts-list" class="list"></div>
-      <div class="pager" id="posts-pager"></div>
+      <div id="posts-banner"></div>
+      <div class="card posts-card">
+        <div class="posts-toolbar">
+          <div class="filters">
+            <label class="filter-field"><span>Platform</span>
+              <select id="filter-platform">
+                <option value="">All platforms</option>
+                <option value="linkedin">LinkedIn</option>
+                <option value="whatsapp">WhatsApp</option>
+                <option value="instagram">Instagram</option>
+                <option value="twitter">X (Twitter)</option>
+              </select></label>
+            <label class="filter-field"><span>Status</span>
+              <select id="filter-status">
+                <option value="">All statuses</option>
+                <option value="AWAITING_APPROVAL">Needs approval</option>
+                <option value="COMPLETED">Published</option>
+                <option value="PARTIALLY_COMPLETED">Partly published</option>
+                <option value="FAILED">Failed</option>
+                <option value="RUNNING">In progress</option>
+              </select></label>
+          </div>
+          <button class="btn btn-ghost btn-sm posts-refresh" id="posts-refresh" type="button"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v4h-4"/></svg>Refresh</button>
+        </div>
+        <div class="posts-head" aria-hidden="true"><span>Topic</span><span>Date</span><span>Type</span><span>Platforms</span><span>Status</span></div>
+        <div id="posts-list" class="list"></div>
+        <div class="pager" id="posts-pager"></div>
+      </div>
     </section>
 
     <!-- SCHEDULES ---------------------------------------------------------------------->
     <section class="view" id="view-schedules" hidden>
       <div class="hero hero-row">
         <div><h1>Schedules</h1><p>Recurring posts. Times are shown in India time (IST).</p></div>
-        <button class="btn btn-ghost btn-sm" id="schedules-refresh" type="button">Refresh</button>
+        <a class="btn hero-btn" href="#create"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>New post</a>
       </div>
-      <div id="schedules-list" class="list"></div>
+      <div class="card posts-card sched-card">
+        <div class="posts-toolbar sched-toolbar">
+          <div class="sched-toolbar-title"><h2>All schedules</h2><span class="badge badge-muted" id="schedules-count" hidden></span></div>
+          <button class="btn btn-ghost btn-sm posts-refresh" id="schedules-refresh" type="button"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v4h-4"/></svg>Refresh</button>
+        </div>
+        <div id="schedules-list" class="list"></div>
+      </div>
     </section>
 
     <!-- CONNECTIONS -------------------------------------------------------------------->
@@ -507,11 +532,11 @@
   <div class="auth" id="auth-page" hidden>
     <aside class="auth-side" aria-hidden="true">
       <div class="auth-brand">
-        <svg class="logo" viewBox="0 0 32 32" width="40" height="40" aria-hidden="true"><defs><linearGradient id="logo-grad-side" x1="0" y1="0" x2="32" y2="32" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#6d28d9"/><stop offset="1" stop-color="#db2777"/></linearGradient></defs><rect width="32" height="32" rx="8" fill="url(#logo-grad-side)"/><path d="M21.5 9.5h-8a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7h-8" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round"/><circle cx="24" cy="9.5" r="2" fill="#fde68a"/></svg>
-        <span>Social Post Studio</span>
+        <span class="auth-logo" aria-hidden="true"><svg viewBox="0 0 24 24" width="26" height="26"><path d="M3 10.5v3a1 1 0 0 0 1 1h2.5l5.5 4V5.5l-5.5 4H4a1 1 0 0 0-1 1zM15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+        <span>Fyndo <em>Social</em></span>
       </div>
       <div class="auth-pitch">
-        <h2>Research it, write it, design it, post it.</h2>
+        <h2>Research it, write it, <em>design it, post it.</em></h2>
         <p>One idea becomes a ready-to-publish post for every network you use.</p>
         <ul class="auth-points">
           <li><span class="auth-dot"></span>Fresh research and a new angle every time</li>
@@ -519,24 +544,26 @@
           <li><span class="auth-dot"></span>LinkedIn, Instagram, X and WhatsApp groups, on a schedule</li>
         </ul>
       </div>
-      <div class="auth-chips">
-        <span class="platform-badge pf-linkedin">in</span><span class="platform-badge pf-instagram">IG</span>
-        <span class="platform-badge pf-twitter">X</span><span class="platform-badge pf-whatsapp">W</span>
-      </div>
     </aside>
 
     <main class="auth-main">
       <div class="auth-card">
         <div class="auth-brand auth-brand-mobile">
-          <svg class="logo" viewBox="0 0 32 32" width="34" height="34" aria-hidden="true"><defs><linearGradient id="logo-grad-mobile" x1="0" y1="0" x2="32" y2="32" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#6d28d9"/><stop offset="1" stop-color="#db2777"/></linearGradient></defs><rect width="32" height="32" rx="8" fill="url(#logo-grad-mobile)"/><path d="M21.5 9.5h-8a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7h-8" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round"/><circle cx="24" cy="9.5" r="2" fill="#fde68a"/></svg>
-          <span>Social Post Studio</span>
+          <span class="auth-logo" aria-hidden="true"><svg viewBox="0 0 24 24" width="26" height="26"><path d="M3 10.5v3a1 1 0 0 0 1 1h2.5l5.5 4V5.5l-5.5 4H4a1 1 0 0 0-1 1zM15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+          <span>Fyndo <em>Social</em></span>
         </div>
 
         <form id="login-form" novalidate>
-          <h1 id="login-title">Welcome back</h1>
-          <p class="auth-sub" id="login-intro">Log in to create posts and manage your connected accounts.</p>
+          <h1 id="login-title">Welcome <em>back</em></h1>
+          <p class="auth-sub" id="login-intro">Sign in to manage your research, drafts, and scheduled posts.</p>
+          <div class="auth-note" id="signup-note" hidden>
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.5h16a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1z"/><path d="M3.5 7.5l8.5 6 8.5-6"/></svg>
+            <p>A 6-digit verification code will be emailed to confirm your address.</p>
+          </div>
+          <div class="form-error login-banner" id="login-error" role="alert" hidden></div>
           <label class="field"><span>Email</span>
-            <input type="email" id="login-email" autocomplete="username" required maxlength="254" placeholder="you@example.com">
+            <input type="email" id="login-email" autocomplete="username" required maxlength="254" placeholder="you@company.com">
+            <small id="login-email-hint">Use your work or team workspace email.</small>
           </label>
           <div class="field">
             <div class="label-row">
@@ -544,16 +571,18 @@
               <button class="link-btn link-sm" type="button" id="login-forgot">Forgot password?</button>
             </div>
             <input type="password" id="login-password" autocomplete="current-password" required minlength="8" maxlength="256"
-                   placeholder="At least 8 characters">
+                   placeholder="Enter your password">
+            <small id="login-password-hint" hidden>Use 8 or more characters with a mix of letters and numbers.</small>
             <label class="check show-pass-row"><input type="checkbox" class="show-pass" data-for="login-password"> Show password</label>
           </div>
-          <div class="form-error" id="login-error" role="alert" hidden></div>
           <button class="btn btn-primary btn-lg auth-submit" type="submit" id="login-submit">Log in</button>
-          <p class="login-switch">
-            <span id="login-switch-text">New here?</span>
-            <button class="link-btn" type="button" id="login-switch">Create an account</button>
-          </p>
-          <p class="login-switch login-admin"><button class="link-btn" type="button" id="login-use-key">Admin: use the API key</button></p>
+          <div class="auth-foot">
+            <p class="login-switch">
+              <span id="login-switch-text">New here?</span>
+              <button class="link-btn" type="button" id="login-switch">Create an account</button>
+            </p>
+            <p class="login-switch login-admin"><button class="link-btn" type="button" id="login-use-key">Admin: use the API key</button></p>
+          </div>
         </form>
 
         <!-- Forgot password: 1) email -> 2) code + new password -->
@@ -562,21 +591,22 @@
             <svg viewBox="0 0 24 24" width="26" height="26"><rect x="5" y="10.5" width="14" height="10" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="15.5" r="1.4" fill="currentColor"/></svg>
           </div>
           <h1 id="reset-title">Reset your password</h1>
-          <p class="auth-sub" id="reset-text">Enter your account's email and we'll send you a 6-digit code.</p>
+          <p class="auth-sub" id="reset-text">Enter your workspace email and we'll send a 6-digit code to reset your password.</p>
 
           <div id="reset-step-email">
             <label class="field"><span>Email</span>
-              <input type="email" id="reset-email" autocomplete="username" maxlength="254" placeholder="you@example.com">
+              <input type="email" id="reset-email" autocomplete="username" maxlength="254" placeholder="you@company.com" aria-describedby="reset-email-hint">
+              <small class="field-hint" id="reset-email-hint">We'll send a 6-digit verification code if an account exists.</small>
             </label>
           </div>
 
           <div id="reset-step-code" hidden>
-            <span class="field-label">Code from the email</span>
+            <span class="field-label">6-digit reset code</span>
             <div class="otp" id="reset-otp" role="group" aria-label="6-digit reset code">
               <input class="otp-box" inputmode="numeric" autocomplete="one-time-code" maxlength="6" aria-label="Digit 1">
               <input class="otp-box" inputmode="numeric" autocomplete="off" maxlength="1" aria-label="Digit 2">
               <input class="otp-box" inputmode="numeric" autocomplete="off" maxlength="1" aria-label="Digit 3">
-              <span class="otp-gap" aria-hidden="true"></span>
+              <span class="otp-gap" aria-hidden="true">-</span>
               <input class="otp-box" inputmode="numeric" autocomplete="off" maxlength="1" aria-label="Digit 4">
               <input class="otp-box" inputmode="numeric" autocomplete="off" maxlength="1" aria-label="Digit 5">
               <input class="otp-box" inputmode="numeric" autocomplete="off" maxlength="1" aria-label="Digit 6">
@@ -585,22 +615,26 @@
               <label for="reset-password" class="field-label">New password</label>
               <input type="password" id="reset-password" autocomplete="new-password" minlength="8" maxlength="256"
                      placeholder="At least 8 characters">
+              <small class="field-hint">Use 8 or more characters with a mix of letters and numbers.</small>
             </div>
             <div class="field">
               <label for="reset-password2" class="field-label">Confirm new password</label>
               <input type="password" id="reset-password2" autocomplete="new-password" minlength="8" maxlength="256"
-                     placeholder="Type it again">
+                     placeholder="Re-enter your new password">
+              <small class="field-hint">Must match your new password above.</small>
               <label class="check show-pass-row"><input type="checkbox" class="show-pass" data-for="reset-password reset-password2"> Show passwords</label>
             </div>
           </div>
 
           <div class="form-error" id="reset-error" role="alert" hidden></div>
           <button class="btn btn-primary btn-lg auth-submit" type="submit" id="reset-submit">Send code</button>
-          <p class="login-switch" id="reset-resend-row" hidden>
-            <span>Didn't get it? Check spam, or</span>
-            <button class="link-btn" type="button" id="reset-resend">send a new code</button>
-          </p>
-          <p class="login-switch"><button class="link-btn" type="button" id="reset-back">← Back to log in</button></p>
+          <div class="auth-foot">
+            <p class="login-switch" id="reset-resend-row" hidden>
+              <span>Didn't get a code?</span>
+              <button class="link-btn" type="button" id="reset-resend">send a new code</button>
+            </p>
+            <p class="login-switch"><button class="link-btn link-back" type="button" id="reset-back">Back to log in</button></p>
+          </div>
         </form>
 
         <!-- Email verification: after sign-up, or when an unverified account logs in -->
@@ -608,62 +642,85 @@
           <div class="auth-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="26" height="26"><path d="M4 6.5h16a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1z" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3.5 7.5l8.5 6 8.5-6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
           </div>
-          <h1>Check your email</h1>
+          <h1>Check <em>your email</em></h1>
           <p class="auth-sub" id="verify-text">We sent a 6-digit code to your email.</p>
+          <span class="field-label">Verification code</span>
           <div class="otp" id="otp-boxes" role="group" aria-label="6-digit verification code">
             <input class="otp-box" inputmode="numeric" autocomplete="one-time-code" maxlength="6" aria-label="Digit 1">
             <input class="otp-box" inputmode="numeric" autocomplete="off" maxlength="1" aria-label="Digit 2">
             <input class="otp-box" inputmode="numeric" autocomplete="off" maxlength="1" aria-label="Digit 3">
-            <span class="otp-gap" aria-hidden="true"></span>
+            <span class="otp-gap" aria-hidden="true">-</span>
             <input class="otp-box" inputmode="numeric" autocomplete="off" maxlength="1" aria-label="Digit 4">
             <input class="otp-box" inputmode="numeric" autocomplete="off" maxlength="1" aria-label="Digit 5">
             <input class="otp-box" inputmode="numeric" autocomplete="off" maxlength="1" aria-label="Digit 6">
           </div>
           <div class="form-error" id="verify-error" role="alert" hidden></div>
           <button class="btn btn-primary btn-lg auth-submit" type="submit" id="verify-submit">Verify email</button>
-          <p class="login-switch">
-            <span>Didn't get it? Check spam, or</span>
-            <button class="link-btn" type="button" id="verify-resend">send a new code</button>
-          </p>
-          <p class="login-switch"><button class="link-btn" type="button" id="verify-back">← Use a different email</button></p>
+          <div class="auth-foot">
+            <p class="login-switch">
+              <span>Didn't get it? Check spam, or</span>
+              <button class="link-btn" type="button" id="verify-resend">send a new code</button>
+            </p>
+            <p class="login-switch"><button class="link-btn link-back" type="button" id="verify-back">Use a different email</button></p>
+          </div>
         </form>
       </div>
     </main>
   </div>
 
   <!-- Log out confirmation -->
-  <dialog id="logout-dialog" class="dialog confirm-dialog" aria-labelledby="logout-title">
+  <dialog id="logout-dialog" class="dialog confirm-dialog" role="alertdialog" aria-labelledby="logout-title">
     <div class="confirm-body">
-      <div class="confirm-icon" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="24" height="24"><path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><path d="M10 16l-4-4 4-4M6 12h10" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
-      </div>
       <h2 id="logout-title">Log out?</h2>
       <p class="muted" id="logout-text">You'll need your email and password to log in again.</p>
-      <div class="confirm-actions">
-        <button class="btn btn-ghost" type="button" id="logout-cancel">Cancel</button>
-        <button class="btn btn-danger-solid" type="button" id="logout-confirm">Log out</button>
-      </div>
+    </div>
+    <div class="confirm-actions">
+      <button class="btn btn-ghost" type="button" id="logout-cancel">Cancel</button>
+      <button class="btn btn-danger-solid" type="button" id="logout-confirm">Log out</button>
+    </div>
+  </dialog>
+
+  <!-- Generic confirmation (discard a post, delete a schedule, disconnect a channel): see askConfirm() -->
+  <dialog id="confirm-dialog" class="dialog confirm-dialog" role="alertdialog" aria-labelledby="confirm-title">
+    <div class="confirm-body">
+      <h2 id="confirm-title"></h2>
+      <p class="muted" id="confirm-text" hidden></p>
+    </div>
+    <div class="confirm-actions">
+      <button class="btn btn-ghost" type="button" id="confirm-cancel">Cancel</button>
+      <button class="btn btn-danger-solid" type="button" id="confirm-ok">Confirm</button>
     </div>
   </dialog>
 
   <!-- API key (admin / owner account) -->
-  <dialog id="key-dialog" class="dialog">
-    <form method="dialog" id="key-form">
-      <div class="dialog-head"><h2>Log in with the API key</h2></div>
-      <div class="dialog-body stack">
-        <label class="field"><span>API key</span>
-          <input type="password" id="key-input" autocomplete="off" required>
-        </label>
-        <label class="check"><input type="checkbox" id="key-remember"> Remember on this device</label>
-        <div class="form-error" id="key-error" role="alert" hidden></div>
-        <div class="dialog-actions">
-          <button class="btn btn-ghost" type="button" id="key-back">Back</button>
-          <button class="btn btn-primary" type="submit">Continue</button>
+  <dialog id="key-dialog" class="dialog key-dialog" aria-labelledby="key-title" aria-describedby="key-desc">
+    <form method="dialog" id="key-form" novalidate>
+      <div class="key-head">
+        <span class="key-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3M14 9l2 2"/></svg>
+        </span>
+        <div class="key-head-text">
+          <h2 id="key-title">Log in with the API key</h2>
+          <p id="key-desc">For workspace administrators signing in with a server key.</p>
         </div>
+        <button class="key-close" type="button" id="key-close" aria-label="Close dialog">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+      <div class="key-body">
+        <label class="field"><span>API key</span>
+          <input type="password" id="key-input" autocomplete="off" placeholder="Paste your API key" aria-describedby="key-error" required>
+        </label>
+        <div class="key-error" id="key-error" role="alert" hidden></div>
+        <label class="check"><input type="checkbox" id="key-remember"> Remember on this device</label>
+      </div>
+      <div class="key-foot">
+        <button class="btn btn-ghost" type="button" id="key-back">Back</button>
+        <button class="btn btn-primary" type="submit">Continue</button>
       </div>
     </form>
   </dialog>
 
-  <div class="toast" id="toast" role="status" hidden></div>
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 </body>
 </html>

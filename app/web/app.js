@@ -78,17 +78,105 @@ function cleanMessage(text) {
   return String(text || "").replace(/\s*Run `?python connect_apps\.py[^`.]*`?\.?/gi, "").trim();
 }
 
-function toast(message) {
+/* A toast: a round icon, the message and a close button. kind: "success" (default) | "info" | "error". */
+const TOAST_ICONS = {
+  success: "M12 22a10 10 0 1 1 0-20 10 10 0 0 1 0 20zm-1.2-6.2 6-6-1.4-1.4-4.6 4.6-2-2-1.4 1.4 3.4 3.4z",
+  info: "M12 22a10 10 0 1 1 0-20 10 10 0 0 1 0 20zM9.5 8v8h2V8h-2zm3 0v8h2V8h-2z",
+  error: "M12 22a10 10 0 1 1 0-20 10 10 0 0 1 0 20zm-1-14v6h2V8h-2zm0 8v2h2v-2h-2z",
+};
+function toast(message, kind = "success") {
   const el = $("#toast");
-  el.textContent = message;
+  const svg = (path, size) => {
+    const ns = "http://www.w3.org/2000/svg";
+    const node = document.createElementNS(ns, "svg");
+    node.setAttribute("viewBox", "0 0 24 24"); node.setAttribute("width", size); node.setAttribute("height", size); node.setAttribute("aria-hidden", "true");
+    const p = document.createElementNS(ns, "path");
+    p.setAttribute("d", path); p.setAttribute("fill", "currentColor");
+    node.append(p);
+    return node;
+  };
+  const close = h("button", { type: "button", class: "toast-close", "aria-label": "Dismiss", onclick: () => { el.hidden = true; } });
+  const x = svg("M18.3 5.7 12 12l6.3 6.3-1.4 1.4L10.6 13.4 4.3 19.7 2.9 18.3 9.2 12 2.9 5.7l1.4-1.4 6.3 6.3 6.3-6.3z", "14");
+  close.append(x);
+  const icon = h("span", { class: `toast-icon toast-${kind}` });
+  icon.append(svg(TOAST_ICONS[kind] || TOAST_ICONS.success, "18"));
+  el.replaceChildren(icon, h("span", { class: "toast-text" }, message), close);
   el.hidden = false;
+  el.classList.remove("toast-enter"); void el.offsetWidth; el.classList.add("toast-enter");
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => { el.hidden = true; }, 3200);
+  toast.timer = setTimeout(() => { el.hidden = true; }, kind === "error" ? 6000 : 3500);
+}
+
+/* Confirmation pop-up in the app's own style: resolves true on the confirm button, false on Cancel / Esc / backdrop. */
+function askConfirm({ title, text = "", confirmLabel = "Confirm" }) {
+  const dialog = $("#confirm-dialog");
+  const body = $("#confirm-text");
+  $("#confirm-title").textContent = title;
+  body.textContent = text;
+  body.hidden = !text;
+  $("#confirm-ok").textContent = confirmLabel;
+  return new Promise((resolve) => {
+    let answer = false;
+    const ok = () => { answer = true; dialog.close(); };
+    const cancel = () => dialog.close();
+    const backdrop = (event) => { if (event.target === dialog) dialog.close(); };
+    const done = () => {
+      $("#confirm-ok").removeEventListener("click", ok);
+      $("#confirm-cancel").removeEventListener("click", cancel);
+      dialog.removeEventListener("click", backdrop);
+      dialog.removeEventListener("close", done);
+      resolve(answer);
+    };
+    $("#confirm-ok").addEventListener("click", ok);
+    $("#confirm-cancel").addEventListener("click", cancel);
+    dialog.addEventListener("click", backdrop);
+    dialog.addEventListener("close", done);
+    dialog.showModal();
+    $("#confirm-cancel").focus();  // the safe choice is the default
+  });
+}
+
+// The networks' own logos (inline SVG: the page's security policy allows no outside images or fonts).
+const PLATFORM_LOGOS = {
+  linkedin: ["#0a66c2", "M20.447 20.452h-3.554v-5.569c0-1.328-.027-3.037-1.852-3.037-1.853 0-2.136 1.445-2.136 2.939v5.667H9.351V9h3.414v1.561h.046c.477-.9 1.637-1.85 3.37-1.85 3.601 0 4.267 2.37 4.267 5.455v6.286zM5.337 7.433a2.062 2.062 0 0 1-2.063-2.065 2.064 2.064 0 1 1 2.063 2.065zm1.782 13.019H3.555V9h3.564v11.452zM22.225 0H1.771C.792 0 0 .774 0 1.729v20.542C0 23.227.792 24 1.771 24h20.451C23.2 24 24 23.227 24 22.271V1.729C24 .774 23.2 0 22.222 0h.003z"],
+  whatsapp: ["#25d366", "M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"],
+  instagram: ["#e4405f", "M12 0C8.74 0 8.333.015 7.053.072 5.775.132 4.905.333 4.14.63c-.789.306-1.459.717-2.126 1.384S.935 3.35.63 4.14C.333 4.905.131 5.775.072 7.053.012 8.333 0 8.74 0 12s.015 3.667.072 4.947c.06 1.277.261 2.148.558 2.913.306.788.717 1.459 1.384 2.126.667.666 1.336 1.079 2.126 1.384.766.296 1.636.499 2.913.558C8.333 23.988 8.74 24 12 24s3.667-.015 4.947-.072c1.277-.06 2.148-.262 2.913-.558.788-.306 1.459-.718 2.126-1.384.666-.667 1.079-1.335 1.384-2.126.296-.765.499-1.636.558-2.913.06-1.28.072-1.687.072-4.947s-.015-3.667-.072-4.947c-.06-1.277-.262-2.149-.558-2.913-.306-.789-.718-1.459-1.384-2.126C21.319 1.347 20.651.935 19.86.63c-.765-.297-1.636-.499-2.913-.558C15.667.012 15.26 0 12 0zm0 2.16c3.203 0 3.585.016 4.85.071 1.17.055 1.805.249 2.227.415.562.217.96.477 1.382.896.419.42.679.819.896 1.381.164.422.36 1.057.413 2.227.057 1.266.07 1.646.07 4.85s-.015 3.585-.074 4.85c-.061 1.17-.256 1.805-.421 2.227-.224.562-.479.96-.899 1.382-.419.419-.824.679-1.38.896-.42.164-1.065.36-2.235.413-1.274.057-1.649.07-4.859.07-3.211 0-3.586-.015-4.859-.074-1.171-.061-1.816-.256-2.236-.421-.569-.224-.96-.479-1.379-.899-.421-.419-.69-.824-.9-1.38-.165-.42-.359-1.065-.42-2.235-.045-1.26-.061-1.649-.061-4.844 0-3.196.016-3.586.061-4.861.061-1.17.255-1.814.42-2.234.21-.57.479-.96.9-1.381.419-.419.81-.689 1.379-.898.42-.166 1.051-.361 2.221-.421 1.275-.045 1.65-.06 4.859-.06l.045.03zm0 3.678c-3.405 0-6.162 2.76-6.162 6.162 0 3.405 2.76 6.162 6.162 6.162 3.405 0 6.162-2.76 6.162-6.162 0-3.405-2.76-6.162-6.162-6.162zM12 16c-2.21 0-4-1.79-4-4s1.79-4 4-4 4 1.79 4 4-1.79 4-4 4zm7.846-10.405c0 .795-.646 1.44-1.44 1.44-.795 0-1.44-.646-1.44-1.44 0-.794.646-1.439 1.44-1.439.793-.001 1.44.645 1.44 1.439z"],
+  twitter: ["#000", "M18.901 1.153h3.68l-8.04 9.19L24 22.846h-7.406l-5.8-7.584-6.638 7.584H.474l8.6-9.83L0 1.154h7.594l5.243 6.932ZM17.61 20.644h2.039L6.486 3.24H4.298Z"],
+};
+
+function platformLogo(platform) {
+  const logo = PLATFORM_LOGOS[platform];
+  if (!logo) return null;
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  const path = document.createElementNS(NS, "path");
+  path.setAttribute("d", logo[1]);
+  path.setAttribute("fill", logo[0]);
+  svg.append(path);
+  return svg;
 }
 
 function platformBadge(platform, extraClass = "") {
   const p = PLATFORMS[platform] || { badge: "?", label: platform };
-  return h("span", { class: `platform-badge pf-${platform} ${extraClass}`.trim(), title: p.label, "aria-label": p.label }, p.badge);
+  return h("span", { class: `platform-badge pf-${platform} ${extraClass}`.trim(), title: p.label, "data-name": p.label.replace(" (Twitter)", ""), "aria-label": p.label }, platformLogo(platform) || p.badge);
+}
+
+// Badges and channel chips written directly in index.html get the same logos.
+function upgradeLogos() {
+  for (const el of document.querySelectorAll(".platform-badge")) {
+    const key = Object.keys(PLATFORM_LOGOS).find((k) => el.classList.contains(`pf-${k}`));
+    if (key && !el.querySelector("svg")) el.replaceChildren(platformLogo(key));
+  }
+  for (const chip of document.querySelectorAll("#ag-platforms .chip")) {
+    const key = chip.querySelector("input")?.value;
+    if (PLATFORM_LOGOS[key] && !chip.querySelector(".chip-logo")) {
+      const logo = h("span", { class: "chip-logo", "aria-hidden": "true" }, platformLogo(key));
+      chip.querySelector("input").after(logo);
+    }
+  }
 }
 
 function execBadge(status) {
@@ -198,10 +286,11 @@ function showLoggedIn(user) {
   me = user;
   $("#account").hidden = false;
   $("#account-email").textContent = user.is_owner ? "Admin (API key)" : user.email;
+  $("#account-avatar").textContent = user.is_owner ? "AD" : (user.email || "?").slice(0, 2).toUpperCase();
   if ($("#key-dialog").open) $("#key-dialog").close();
   $("#auth-page").hidden = true;
   document.body.classList.remove("logged-out");
-  loadImageFormats().then(() => { renderFormatPicker(); renderModelPicker(); });  // picture formats + whether the image model can edit
+  loadImageFormats().then(() => { renderFormatPicker(); });  // picture formats + whether the image model can edit
 }
 
 function showLoggedOut(message) {
@@ -213,10 +302,15 @@ function showLoggedOut(message) {
 
 function setLoginMode(signup) {
   signupMode = signup;
-  $("#login-title").textContent = signup ? "Create your account" : "Welcome back";
+  if (signup) accentTitle($("#login-title"), "Create ", "your account"); else accentTitle($("#login-title"), "Welcome ", "back");
   $("#login-intro").textContent = signup
-    ? "We'll email you a 6-digit code to confirm it's really you."
-    : "Log in to create posts and manage your connected accounts.";
+    ? "Set up your workspace to start publishing across channels."
+    : "Sign in to manage your research, drafts, and scheduled posts.";
+  $("#signup-note").hidden = !signup;
+  $("#login-email-hint").textContent = signup ? "We'll send your 6-digit confirmation code here." : "Use your work or team workspace email.";
+  $("#login-password").placeholder = signup ? "At least 8 characters" : "Enter your password";
+  $("#login-password").removeAttribute("aria-invalid");
+  $("#login-password-hint").hidden = !signup;
   $("#login-submit").textContent = signup ? "Create account" : "Log in";
   $("#login-switch-text").textContent = signup ? "Already have an account?" : "New here?";
   $("#login-switch").textContent = signup ? "Log in" : "Create an account";
@@ -272,13 +366,17 @@ function setupLogin() {
       }
       error.hidden = false;
       error.textContent = err.message;
+      if (!signupMode && err.status === 401) $("#login-password").setAttribute("aria-invalid", "true");
     } finally {
       button.disabled = false;
     }
   });
+  $("#login-password").addEventListener("input", () => $("#login-password").removeAttribute("aria-invalid"));
+  upgradeLogos();
   setupVerify();
   setupReset();
   setupShowPassword();
+  setupSidebar();
   // Log out asks first: a misclick should not end the session.
   const logoutDialog = $("#logout-dialog");
   $("#logout-button").addEventListener("click", () => {
@@ -422,7 +520,9 @@ function showAuthCard(name) {
 function showVerify(email, message) {
   verifyEmail = email;
   showAuthCard("verify");
-  $("#verify-text").textContent = message || `We sent a 6-digit code to ${email}.`;
+  const text = $("#verify-text");
+  if (message) text.textContent = message;
+  else text.replaceChildren("We sent a 6-digit code to ", Object.assign(document.createElement("strong"), { textContent: email }));
   $("#verify-error").hidden = true;
   setOtp($("#otp-boxes"), "");
   startResendCooldown($("#verify-resend"), 60);
@@ -492,11 +592,13 @@ function setupVerify() {
 /* ------------------------------------------------------------ forgot password */
 let resetEmail = null;  // set once the code was sent: step 2 (code + new password)
 
+const accentTitle = (el, plain, accent) => el.replaceChildren(plain, Object.assign(document.createElement("em"), { textContent: accent }));
+
 function showReset(email) {
   resetEmail = null;
   showAuthCard("reset");
-  $("#reset-title").textContent = "Reset your password";
-  $("#reset-text").textContent = "Enter your account's email and we'll send you a 6-digit code.";
+  accentTitle($("#reset-title"), "Reset ", "your password");
+  $("#reset-text").textContent = "Enter your workspace email and we'll send a 6-digit code to reset your password.";
   $("#reset-step-email").hidden = false;
   $("#reset-step-code").hidden = true;
   $("#reset-resend-row").hidden = true;
@@ -508,7 +610,7 @@ function showReset(email) {
 
 function showResetCode(email) {
   resetEmail = email;
-  $("#reset-title").textContent = "Choose a new password";
+  accentTitle($("#reset-title"), "Choose ", "a new password");
   $("#reset-text").textContent = `If ${email} has an account, we sent it a 6-digit code. Enter it and your new password.`;
   $("#reset-step-email").hidden = true;
   $("#reset-step-code").hidden = false;
@@ -608,6 +710,7 @@ function openKeyDialog(message) {
   const dialog = $("#key-dialog");
   $("#key-error").hidden = !message;
   $("#key-error").textContent = message || "";
+  $("#key-input").toggleAttribute("aria-invalid", Boolean(message));
   $("#key-input").value = "";
   if (!dialog.open) dialog.showModal();
   $("#key-input").focus();
@@ -616,6 +719,8 @@ function openKeyDialog(message) {
 function setupKeyDialog() {
   $("#key-dialog").addEventListener("cancel", () => { if (!me) openLoginDialog(); });
   $("#key-back").addEventListener("click", () => { $("#key-dialog").close(); if (!me) openLoginDialog(); });
+  $("#key-close").addEventListener("click", () => $("#key-back").click());
+  $("#key-input").addEventListener("input", () => { $("#key-input").removeAttribute("aria-invalid"); $("#key-error").hidden = true; });
   $("#key-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const value = $("#key-input").value.trim();
@@ -628,6 +733,7 @@ function setupKeyDialog() {
       apiKey = null;
       $("#key-error").hidden = false;
       $("#key-error").textContent = err.status === 401 ? "That key was not accepted." : err.message;
+      $("#key-input").setAttribute("aria-invalid", "true");
       return;
     }
     store.set(KEY_NAME, value, $("#key-remember").checked);
@@ -701,6 +807,7 @@ function setupCreate() {
   syncIdeasBlock();
   syncImageChoice();
   $("#reset-button").addEventListener("click", resetCreateForm);
+  $("#new-post-button").addEventListener("click", () => { resetCreateForm(); window.scrollTo({ top: 0, behavior: "smooth" }); $('input[name="topic"]').focus(); });
 }
 
 function resetCreateForm() {
@@ -717,10 +824,32 @@ function resetCreateForm() {
 
 function loadCreate() { refreshDraft(); }
 
+/* The sidebar folds to icons only (the choice is remembered). */
+function setupSidebar() {
+  const button = $("#sidebar-toggle");
+  const apply = (collapsed) => {
+    document.body.classList.toggle("sidebar-collapsed", collapsed);
+    button.setAttribute("aria-expanded", String(!collapsed));
+    button.setAttribute("aria-label", collapsed ? "Expand sidebar" : "Collapse sidebar");
+  };
+  apply(store.get("sidebar") === "collapsed");
+  button.addEventListener("click", () => {
+    const collapsed = !document.body.classList.contains("sidebar-collapsed");
+    apply(collapsed);
+    store.set("sidebar", collapsed ? "collapsed" : "open", true);
+  });
+}
+
 /* Image format per chosen platform: the recommended one is preselected; others (square, story, status) on request. */
 function renderFormatPicker() {
   const host = $("#format-picker");
   if (!host) return;
+  host.hidden = true;  // sizes are not shown: every channel uses its default picture size
+  host.replaceChildren();
+  createState.formats = {};
+  refreshDraft();
+  return;
+  // eslint-disable-next-line no-unreachable
   const platforms = PREVIEW_ORDER.filter((p) => $$('input[name="platforms"]:checked').some((b) => b.value === p));
   host.hidden = !platforms.length;
   host.replaceChildren(...(platforms.length ? [h("p", { class: "subpanel-title" }, "Image format"),
@@ -760,7 +889,7 @@ function addIdeaToNote(idea) {
 
 function syncIdeasBlock() {
   const hint = IDEA_HINTS[createState.source];
-  $("#ideas-block").hidden = !hint;
+  $("#ideas-block").hidden = true;  // idea suggestions are not offered in the form
   if (hint) $("#ideas-hint").textContent = hint;
   updateSubmitLabel();
   renderIdeas();
@@ -771,7 +900,7 @@ function sourceChanged(auto) {
   resetIdeas();
   syncIdeasBlock();
   refreshDraft();
-  if (auto) fetchIdeas("first");
+  void auto;
 }
 
 async function ideaRequest(extra = {}) {
@@ -860,24 +989,6 @@ function renderIdeas() {
         $("#submit-button").focus();
       } }, "Continue")),
     h("p", { class: "hint" }, ideaState.selected ? "Selected. Press Continue, or pick another idea." : "Pick the idea you like, then press Continue.")].filter(Boolean));
-}
-
-/* Image model for the post (default = the server's). Providers without a key on the server are listed but disabled. */
-function renderModelPicker() {
-  const host = $("#image-model-picker");
-  if (!host) return;
-  const select = modelSelect(createState.imageModel, { label: "Image model" });
-  host.hidden = !select;
-  if (!select) return;
-  const note = h("small", { class: "pv-model-note" });
-  const describe = () => {
-    const info = modelInfo(createState.imageModel);
-    note.textContent = [info.editable ? "Can edit pictures." : "Cannot edit pictures (Edit image will say so).",
-      info.ratios.length ? `Native shapes: ${info.ratios.join(", ")}.` : ""].filter(Boolean).join(" ");
-  };
-  select.addEventListener("change", () => { createState.imageModel = select.value; describe(); });
-  describe();
-  host.replaceChildren(h("p", { class: "subpanel-title" }, "Image model"), select, note);
 }
 
 /* The preview beside the form: the chosen channels, each in its own picture shape, before anything is made. */
@@ -1100,8 +1211,6 @@ function buildRequest() {
     prefs.stage_images = true;
     prefs.audience = val("audience") || createState.idea.audience.slice(0, 200);
   }
-  const pick = modelPick(createState.imageModel);
-  if (pick.provider && choice !== "none" && choice !== "upload") { prefs.image_provider = pick.provider; prefs.image_model = pick.model; }
 
   prefs.post_style = val("post_style") || "promotional";
   if (val("offer")) prefs.offer = val("offer");
@@ -1183,11 +1292,14 @@ async function followExecution(executionId) {
   body.hidden = false;
   const stepList = h("ol", { class: "steps" });
   body.replaceChildren(h("div", { class: "card" },
-    h("div", { class: "card-head" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("h2", {}, "Creating your post…")),
+    h("div", { class: "card-head progress-head" }, h("h2", {}, "Creating your post…"),
+      h("span", { class: "progress-badge" }, h("span", { class: "progress-dot", "aria-hidden": "true" }), "In progress")),
     stepList,
-    h("p", { class: "hint" }, videoChoice() === "generate"
-      ? "With a video this takes 3 to 6 minutes. You can leave this page; the post continues in the background."
-      : "This usually takes under a minute. You can leave this page; the post continues in the background.")));
+    h("p", { class: "progress-note" },
+      h("span", { class: "progress-i", "aria-hidden": "true" }, "i"),
+      videoChoice() === "generate"
+        ? "With a video this takes 3 to 6 minutes. You can leave this page; the post continues in the background."
+        : "This usually takes under a minute. You can leave this page; the post continues in the background.")));
   for (;;) {
     let status;
     try {
@@ -1196,21 +1308,26 @@ async function followExecution(executionId) {
       if (err.status === 0) { await sleep(3000); continue; }
       throw err;
     }
-    renderSteps(stepList, status.steps || {});
+    renderSteps(stepList, status.steps || {}, status.errors || []);
     if (!RUNNING.has(status.status)) break;
     await sleep(1500);
   }
   return api(`/api/posts/${encodeURIComponent(executionId)}`);
 }
 
-function renderSteps(list, steps) {
+function renderSteps(list, steps, errors = []) {
+  const LABEL = { COMPLETED: "Done", RUNNING: "Running", FAILED: "Failed", SKIPPED: "Skipped", PENDING: "Pending" };
   list.replaceChildren(...STEPS.map(([key, label]) => {
     const state = steps[key] || "PENDING";
     const cls = { COMPLETED: "done", RUNNING: "running", FAILED: "failed", SKIPPED: "skipped" }[state] || "";
-    const mark = { COMPLETED: "✓", FAILED: "!", SKIPPED: "–" }[state] || "";
+    const mark = { COMPLETED: "✓", FAILED: "×", SKIPPED: "–" }[state] || (state === "PENDING" ? h("span", { class: "dot-pending" }) : "");
+    const note = state === "FAILED" && errors.length ? h("small", { class: "step-error" }, errors[errors.length - 1]) : null;
     return h("li", { class: cls },
-      h("span", { class: "dot", "aria-hidden": "true" }, state === "RUNNING" ? h("span", { class: "spinner" }) : mark),
-      label, state === "SKIPPED" ? h("small", { class: "muted" }, " (skipped)") : null);
+      h("div", { class: "step-row" },
+        h("span", { class: "dot", "aria-hidden": "true" }, state === "RUNNING" ? h("span", { class: "spinner" }) : mark),
+        h("span", { class: "step-label" }, label),
+        h("span", { class: "step-state" }, LABEL[state] || state)),
+      note);
   }));
 }
 
@@ -1279,7 +1396,7 @@ function captionPreview(record) {
   if (!platforms.length) tabs.append(h("button", { type: "button", role: "tab", "data-p": "", onclick: () => show(null) }, "Post"));
   show(platforms[0] || null);
   const copy = h("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: async () => {
-    try { await navigator.clipboard.writeText(textBox.textContent); toast("Copied"); } catch { toast("Copy is not available here"); }
+    try { await navigator.clipboard.writeText(textBox.textContent); toast("Copied"); } catch { toast("Copy is not available here", "error"); }
   } }, "Copy text");
   return h("div", {}, h("p", { class: "section-title" }, "Preview"), tabs, textBox, h("div", { class: "preview-tools" }, copy));
 }
@@ -1385,7 +1502,7 @@ function fillVideoSection(slot, record) {
     slot.replaceChildren();
     return;
   }
-  const aspect = h("select", { "aria-label": "Video shape" },
+  const aspect = h("select", { "aria-label": "Video shape", hidden: true },
     h("option", { value: "16x9" }, "Landscape 16:9"),
     h("option", { value: "1x1" }, "Square 1:1"),
     h("option", { value: "9x16" }, "Vertical 9:16"));
@@ -1415,7 +1532,10 @@ function fillVideoSection(slot, record) {
     }
   });
   const published = record.status !== "AWAITING_APPROVAL";
-  slot.replaceChildren(h("div", {}, h("p", { class: "section-title" }, "Video"),
+  slot.replaceChildren(h("div", { class: "video-offer" },
+    h("div", { class: "video-offer-head" },
+      h("span", { class: "video-offer-icon", "aria-hidden": "true" }, "▶"),
+      h("div", {}, h("strong", {}, "Video clip (optional)"), h("small", {}, "Turn this post into a short social clip."))),
     h("p", { class: "hint" }, published
       ? "Make a motion-graphics video of this post with Claude Code. The post is no longer waiting for review, so the video is saved here, not posted."
       : "Make a motion-graphics video of this post with Claude Code. It is added to the post before you approve."),
@@ -1482,7 +1602,7 @@ function renderApproval(container, record, { onDone } = {}) {
     }
   });
   discard.addEventListener("click", async () => {
-    if (!confirm("Discard this post? Nothing will be published.")) return;
+    if (!(await askConfirm({ title: "Discard this post?", text: "Nothing will be published.", confirmLabel: "Discard post" }))) return;
     approve.disabled = discard.disabled = true;
     try {
       await api(`/api/posts/${encodeURIComponent(record.execution_id)}/discard`, { method: "POST" });
@@ -1498,16 +1618,17 @@ function renderApproval(container, record, { onDone } = {}) {
   });
 
   const card = h("div", { class: "card", "data-view": "" },
-    h("div", { class: "banner banner-warn" }, h("div", {},
-      h("strong", {}, "Ready for your review"),
-      h("span", {}, "Check the image and text below. Nothing has been posted yet."))),
+    h("div", { class: "banner banner-warn", role: "status" }, h("div", {},
+      h("strong", {}, "Ready for your review."), " ", h("span", {}, "Nothing has been posted yet."))),
     record.pending_schedule ? h("p", { class: "hint" }, "Approving also starts the repeating schedule.") : null,
     platformPreview(record, { editable: true }),
     videoSection(record, { player: false }),
-    skipped.length ? h("div", {}, h("p", { class: "section-title" }, "Won’t be posted"),
-      h("ul", { class: "skip-list" }, ...skipped.map(([p, reason]) => h("li", {}, `${PLATFORMS[p]?.label || p}: ${reason}`)))) : null,
+    skipped.length ? h("div", { class: "skip-block" }, h("p", { class: "section-title" }, "Won’t be posted"),
+      h("ul", { class: "skip-list" }, ...skipped.map(([p, reason]) => h("li", {},
+        h("span", { class: "skip-who" }, platformBadge(p), h("strong", {}, PLATFORMS[p]?.label || p)),
+        h("span", { class: "skip-reason" }, reason))))) : null,
     error,
-    h("div", { class: "approve-actions" }, approve, discard));
+    h("div", { class: "approve-actions" }, discard, approve));
   card.__rerender = (fresh) => renderApproval(container, fresh, { onDone });
   container.replaceChildren(card);
   container.hidden = false;
@@ -1574,7 +1695,7 @@ function syncAgentTimes() {
 
 async function loadBrand() {
   let profile = null;
-  try { profile = await api("/api/brand"); } catch (err) { toast(err.message); }
+  try { profile = await api("/api/brand"); } catch (err) { toast(err.message, "error"); }
   brandState.profile = profile;
   brandState.analysis = null;
   $("#brand-analyze-error").hidden = true;
@@ -1705,7 +1826,7 @@ function setupFeed() {
       toast(`Making ${made.length} post${made.length === 1 ? "" : "s"}. They appear here as they're ready.`);
       loadFeed();
     } catch (err) {
-      toast(err.message);
+      toast(err.message, "error");
     } finally {
       button.disabled = false;
     }
@@ -1783,7 +1904,7 @@ function feedCard(r) {
         : result.status === "COMPLETED" ? "Posted" : "Posted, with problems: see Posts");
       leave();
     } catch (err) {
-      toast(err.message);
+      toast(err.message, "error");
       busy(false);
       keep.textContent = late ? "Keep & post now" : "Keep";
     }
@@ -1795,7 +1916,7 @@ function feedCard(r) {
       toast("Skipped");
       leave();
     } catch (err) {
-      toast(err.message);
+      toast(err.message, "error");
       busy(false);
     }
   });
@@ -1846,13 +1967,13 @@ function queueRow(q) {
     const postNow = h("button", { type: "button", class: "btn btn-ghost btn-sm" }, "Post now");
     const back = h("button", { type: "button", class: "btn btn-ghost btn-sm" }, "Back to feed");
     postNow.addEventListener("click", async () => {
-      if (!confirm("Post this now instead of at its time?")) return;
+      if (!(await askConfirm({ title: "Post this now?", text: "It goes out immediately instead of at its planned time.", confirmLabel: "Post now" }))) return;
       postNow.disabled = back.disabled = true;
       try {
         const r = await api(`/api/agent/queue/${encodeURIComponent(q.execution_id)}/post-now`, { method: "POST" });
         toast(r.status === "COMPLETED" ? "Posted" : "Posted, with problems: see Posts");
         loadQueue();
-      } catch (err) { toast(err.message); postNow.disabled = back.disabled = false; }
+      } catch (err) { toast(err.message, "error"); postNow.disabled = back.disabled = false; }
     });
     back.addEventListener("click", async () => {
       postNow.disabled = back.disabled = true;
@@ -1861,7 +1982,7 @@ function queueRow(q) {
         toast("Moved back to your feed");
         refreshAgentStatus();
         loadQueue();
-      } catch (err) { toast(err.message); postNow.disabled = back.disabled = false; }
+      } catch (err) { toast(err.message, "error"); postNow.disabled = back.disabled = false; }
     });
     actions.append(postNow, back);
   } else {
@@ -1901,28 +2022,26 @@ async function loadPosts() {
     return;
   }
   const filterNote = postsState.scheduleId
-    ? h("div", { class: "banner banner-info" }, h("div", {}, h("strong", {}, "Showing runs of one schedule"),
-      h("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: () => { postsState.scheduleId = null; loadPosts(); } }, "Show all posts")))
+    ? h("div", { class: "banner banner-info schedule-banner" }, h("div", {}, h("strong", {}, "Showing runs of one schedule")),
+      h("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: () => { postsState.scheduleId = null; postsState.offset = 0; loadPosts(); } }, "Show all posts"))
     : null;
+  $("#posts-banner").replaceChildren(...[filterNote].filter(Boolean));
   if (!page.items.length) {
-    list.replaceChildren(...[filterNote, emptyState("No posts yet", "Posts you create will show up here.", h("a", { class: "btn btn-primary btn-sm", href: "#create" }, "Create a post"))].filter(Boolean));
+    list.replaceChildren(...[emptyState("No posts yet", "Posts you create will show up here.", h("a", { class: "btn btn-primary btn-sm", href: "#create" }, "Create a post"))].filter(Boolean));
     $("#posts-pager").replaceChildren();
     return;
   }
-  list.replaceChildren(...[filterNote, ...page.items.map(postItem)].filter(Boolean));
+  list.replaceChildren(...page.items.map(postItem));
   renderPager(page);
 }
 
 function postItem(item) {
-  return h("button", { type: "button", class: "item", onclick: () => openPostDetail(item.execution_id) },
-    h("div", { class: "item-main" },
-      h("div", { class: "item-title" }, item.original_topic || "Untitled post"),
-      h("div", { class: "item-sub" },
-        h("span", {}, fmtDate(item.created_at)),
-        h("span", {}, typeLabel(item.execution_type)))),
-    h("div", { class: "item-side" },
-      h("span", { class: "mini-badges" }, ...item.posts.map((p) => platformBadge(p.platform, p.status === "PUBLISHED" ? "" : "is-failed"))),
-      execBadge(item.status)));
+  return h("button", { type: "button", class: "item post-row", onclick: () => openPostDetail(item.execution_id) },
+    h("span", { class: "post-topic" }, item.original_topic || "Untitled post"),
+    h("span", { class: "post-date" }, fmtDate(item.created_at)),
+    h("span", { class: "post-type" }, h("span", { class: `badge badge-plain ${item.execution_type === "SCHEDULED" ? "badge-info" : "badge-muted"}` }, typeLabel(item.execution_type))),
+    h("span", { class: "mini-badges" }, ...item.posts.map((p) => platformBadge(p.platform, p.status === "PUBLISHED" ? "" : "is-failed"))),
+    h("span", { class: "post-status" }, execBadge(item.status)));
 }
 
 function renderPager(page) {
@@ -1993,8 +2112,11 @@ async function loadSchedules() {
     list.replaceChildren(emptyState("Could not load schedules", err.message));
     return;
   }
+  const count = $("#schedules-count");
+  count.hidden = !schedules.length;
+  count.textContent = `${schedules.length} schedule${schedules.length === 1 ? "" : "s"}`;
   if (!schedules.length) {
-    list.replaceChildren(emptyState("No schedules", "Choose “Repeat on a schedule” when creating a post.", h("a", { class: "btn btn-primary btn-sm", href: "#create" }, "Create a post")));
+    list.replaceChildren(emptyState("No schedules", "Recurring post schedules you create will appear here.", h("a", { class: "btn btn-primary", href: "#create" }, "Create a post")));
     return;
   }
   list.replaceChildren(...schedules.map(scheduleItem));
@@ -2006,31 +2128,38 @@ function scheduleItem(s) {
     PAUSED: h("span", { class: "badge badge-warn" }, "Paused"),
     COMPLETED: h("span", { class: "badge badge-muted" }, "Finished"),
   }[s.status] || h("span", { class: "badge badge-muted" }, s.status);
-  const act = async (fn, okMessage) => {
-    try { await fn(); toast(okMessage); loadSchedules(); } catch (err) { toast(err.message); }
+  const act = async (fn, okMessage, kind = "success") => {
+    try { await fn(); toast(okMessage, kind); loadSchedules(); } catch (err) { toast(err.message, "error"); }
   };
   const id = encodeURIComponent(s.schedule_id);
   const actions = [];
-  if (s.status === "ACTIVE") actions.push(h("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: () => act(() => api(`/api/schedules/${id}/pause`, { method: "POST" }), "Schedule paused") }, "Pause"));
-  if (s.status === "PAUSED") actions.push(h("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: () => act(() => api(`/api/schedules/${id}/resume`, { method: "POST" }), "Schedule resumed") }, "Resume"));
+  if (s.status === "ACTIVE") actions.push(h("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: () => act(() => api(`/api/schedules/${id}/pause`, { method: "POST" }), "Schedule paused", "info") }, "Pause"));
+  if (s.status === "PAUSED") actions.push(h("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: () => act(() => api(`/api/schedules/${id}/resume`, { method: "POST" }), "Schedule resumed", "info") }, "Resume"));
   actions.push(h("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: () => { postsState.scheduleId = s.schedule_id; postsState.offset = 0; location.hash = "#posts"; } }, "View posts"));
-  actions.push(h("button", { type: "button", class: "btn btn-danger btn-sm", onclick: () => {
-    if (confirm(`Delete the schedule for “${s.original_topic}”? Already published posts stay online.`)) act(() => api(`/api/schedules/${id}`, { method: "DELETE" }), "Schedule deleted");
+  actions.push(h("button", { type: "button", class: "btn btn-danger btn-sm", onclick: async () => {
+    if (await askConfirm({ title: "Delete this schedule?", text: `“${s.original_topic}”: published posts stay online.`, confirmLabel: "Delete schedule" })) {
+      act(() => api(`/api/schedules/${id}`, { method: "DELETE" }), "Schedule deleted");
+    }
   } }, "Delete"));
   const next = s.next_execution || s.upcoming_runs?.[0];
-  return h("div", { class: "item" },
-    h("div", { class: "item-main" },
-      h("div", { class: "item-title" }, s.original_topic),
-      h("div", { class: "item-sub" },
-        h("span", {}, frequencyLabel(s)),
-        h("span", {}, next && s.status === "ACTIVE" ? `Next: ${fmtDate(next)}` : ""),
-        h("span", {}, `${s.execution_count} post${s.execution_count === 1 ? "" : "s"} so far`),
-        h("span", {}, s.end_at || s.end_date ? `Ends ${fmtDate(s.end_at || `${s.end_date}T23:59:00+05:30`)}` : "No end date"),
-        s.preferences?.video_mode === "generate" ? h("span", {}, "With a video each run") : null)),
-    h("div", { class: "item-side" },
-      h("span", { class: "mini-badges" }, ...(s.platforms || []).map((p) => platformBadge(p))),
-      statusBadge,
-      h("span", { class: "item-actions" }, ...actions)));
+  const ends = s.end_at || s.end_date;
+  const field = (label, value, muted = false) => h("div", { class: "sched-field" },
+    h("span", { class: "sched-label" }, label), h("span", { class: `sched-value${muted ? " is-muted" : ""}` }, value));
+  const nextText = s.status === "ACTIVE" ? (next ? fmtDate(next) : "—") : s.status === "PAUSED" ? "Paused" : "Ended";
+  return h("div", { class: "sched-row" },
+    h("div", { class: "sched-top" },
+      h("div", { class: "sched-title" },
+        h("h3", {}, s.original_topic),
+        s.preferences?.video_mode === "generate" ? h("span", { class: "badge badge-info sched-video" }, "With a video each run") : null,
+        statusBadge),
+      h("div", { class: "sched-actions" }, ...actions)),
+    h("div", { class: "sched-grid" },
+      field("Frequency", frequencyLabel(s)),
+      field("Next run", nextText, s.status !== "ACTIVE"),
+      field("Posts so far", `${s.execution_count} post${s.execution_count === 1 ? "" : "s"}`),
+      field("End date", ends ? fmtDate(s.end_at || `${s.end_date}T23:59:00+05:30`) : "No end date", !ends),
+      h("div", { class: "sched-field" }, h("span", { class: "sched-label" }, "Platforms"),
+        h("span", { class: "mini-badges" }, ...(s.platforms || []).map((p) => platformBadge(p))))));
 }
 
 /* =============================================================== CONNECTIONS */
@@ -2072,7 +2201,7 @@ async function connectPlatform(platform, button) {
     });
   } catch (err) {
     popup?.close();
-    toast(err.message);
+    toast(err.message, "error");
     button.disabled = false;
     button.textContent = "Connect";
     return;
@@ -2112,7 +2241,7 @@ async function connectPlatform(platform, button) {
 async function disconnectPlatform(platform, button) {
   const label = PLATFORMS[platform]?.label || platform;
   const groupsNote = platform === "whatsapp" ? " Your saved WhatsApp groups will be cleared too." : "";
-  if (!confirm(`Disconnect ${label}? Posts will not be published to ${label} until you connect it again.${groupsNote}`)) return;
+  if (!(await askConfirm({ title: `Disconnect ${label}?`, text: `Posts will not be published to ${label} until you connect it again.${groupsNote}`, confirmLabel: "Disconnect" }))) return;
   button.disabled = true;
   button.textContent = "Disconnecting…";
   try {
@@ -2120,7 +2249,7 @@ async function disconnectPlatform(platform, button) {
     toast(`${label} disconnected`);
     if (platform === "whatsapp") loadGroups(false);
   } catch (err) {
-    toast(err.message);
+    toast(err.message, "error");
     button.disabled = false;
     button.textContent = "Disconnect";
   }
@@ -2187,7 +2316,7 @@ function groupRow(g) {
       toast(box.checked ? `“${g.name}” will receive posts` : `“${g.name}” removed`);
     } catch (err) {
       box.checked = !box.checked;
-      toast(err.message);
+      toast(err.message, "error");
     } finally {
       box.disabled = !g.available;
     }
