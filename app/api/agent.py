@@ -1,29 +1,32 @@
-"""The daily posting agent: feed (keep / skip), queue and calendar, "make posts now"."""
+"""The Feed: make drafts for a brand, edit / regenerate them, then schedule or post. Plus the queue."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 
+from app.agents.orchestrator import ApprovalError
 from app.auth.context import UserContext
-from app.dependencies import AppContainer, get_container, get_current_user, rate_limit
+from app.dependencies import HTTP_422, AppContainer, get_container, get_current_user, rate_limit
+from app.scheduler.schedule_manager import ScheduleValidationError
+from app.schemas.schedule_schema import Frequency, ScheduleConfigInput
+from app.schemas.brand_schema import DraftTextEdit, GenerateRequest, RegenerateRequest, ScheduleDraftRequest
 from app.schemas.input_schema import Platform
 from app.schemas.post_schema import ExecutionRecord
 from app.scheduler.posting_agent import AgentError, PostingAgent
 
-router = APIRouter(prefix="/api/agent", tags=["agent"])
+router = APIRouter(prefix="/api/agent", tags=["feed"])
 
 
 class AgentStatus(BaseModel):
-    has_brand: bool
-    enabled: bool
-    auto_post: bool
-    making_posts: bool  # drafts are being made right now
-    next_run: Optional[datetime] = None  # when tomorrow's posts will be made
+    brand_count: int
+    making_posts: bool  # drafts for the selected brand are being made right now
     feed_count: int
     queued_count: int
+    video_available: bool
 
 
 class QueueItem(BaseModel):
@@ -42,65 +45,111 @@ def _agent(container: AppContainer) -> PostingAgent:
     return container.posting_agent
 
 
-def _bad(exc: AgentError) -> HTTPException:
+def _conflict(exc: Exception) -> HTTPException:
     return HTTPException(status.HTTP_409_CONFLICT, str(exc))
 
 
 @router.get("/status", response_model=AgentStatus)
 async def agent_status(user: UserContext = Depends(get_current_user), container: AppContainer = Depends(get_container)):
     agent = _agent(container)
-    profile = await container.brands.get()
-    next_run = None
-    if profile and profile.agent.enabled:
-        from zoneinfo import ZoneInfo
-        tz = ZoneInfo(profile.agent.timezone)
-        now = datetime.now(tz)
-        hh, mm = map(int, profile.agent.generate_at.split(":"))
-        run = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
-        if run <= now or (profile.last_planned_for and profile.last_planned_for >= (now + timedelta(days=1)).date()):
-            run += timedelta(days=1)
-        next_run = run
     return AgentStatus(
-        has_brand=profile is not None,
-        enabled=bool(profile and profile.agent.enabled),
-        auto_post=bool(profile and profile.agent.auto_post),
-        making_posts=agent.is_planning(user.user_id),
-        next_run=next_run,
+        brand_count=len(await container.brands.list()),
+        making_posts=agent.is_making(user),
         feed_count=len(await agent.feed()),
         queued_count=len(await agent.queued()),
+        video_available=agent.video_available(),
     )
 
 
 @router.get("/feed", response_model=list[ExecutionRecord])
 async def get_feed(container: AppContainer = Depends(get_container)):
-    """Posts the agent made that wait for Keep or Skip (including ones still being made)."""
+    """The selected brand's drafts that wait for review (including ones still being made)."""
     return await _agent(container).feed()
 
 
-@router.post("/plan-now", response_model=list[ExecutionRecord], status_code=status.HTTP_202_ACCEPTED,
+@router.post("/generate", response_model=list[ExecutionRecord], status_code=status.HTTP_202_ACCEPTED,
              dependencies=[Depends(rate_limit)])
-async def plan_now(user: UserContext = Depends(get_current_user), container: AppContainer = Depends(get_container)):
-    """Make the next posts right away instead of waiting for the evening run."""
+async def generate(body: GenerateRequest, user: UserContext = Depends(get_current_user),
+                   container: AppContainer = Depends(get_container)):
+    """Make one draft per posting time for a brand, with an image, a video, both, or text only."""
     try:
-        return await _agent(container).plan_now(user)
+        _, records = await _agent(container).generate(user, body)
     except AgentError as exc:
-        raise _bad(exc) from exc
+        raise _conflict(exc) from exc
+    return records
 
 
-@router.post("/feed/{execution_id}/keep", response_model=ExecutionRecord)
-async def keep(execution_id: str, container: AppContainer = Depends(get_container)):
+@router.put("/feed/{execution_id}/text", response_model=ExecutionRecord)
+async def edit_text(execution_id: str, body: DraftTextEdit, container: AppContainer = Depends(get_container)):
+    """Save the user's own wording for one platform."""
+    await _agent(container)._agent_post(execution_id)
     try:
-        return await _agent(container).keep(execution_id)
-    except AgentError as exc:
-        raise _bad(exc) from exc
+        return await container.orchestrator.edit_text(execution_id, body.platform, body.text)
+    except ApprovalError as exc:
+        raise _conflict(exc) from exc
+
+
+@router.post("/feed/{execution_id}/regenerate-text", response_model=ExecutionRecord, dependencies=[Depends(rate_limit)])
+async def regenerate_text(execution_id: str, body: RegenerateRequest = RegenerateRequest(),
+                          container: AppContainer = Depends(get_container)):
+    await _agent(container)._agent_post(execution_id)
+    try:
+        return await container.orchestrator.regenerate_text(execution_id, body.suggestion)
+    except ApprovalError as exc:
+        raise _conflict(exc) from exc
+
+
+@router.post("/feed/{execution_id}/regenerate-image", response_model=ExecutionRecord, dependencies=[Depends(rate_limit)])
+async def regenerate_image(execution_id: str, body: RegenerateRequest = RegenerateRequest(),
+                           container: AppContainer = Depends(get_container)):
+    await _agent(container)._agent_post(execution_id)
+    try:
+        return await container.orchestrator.regenerate_image(execution_id, body.suggestion)
+    except ApprovalError as exc:
+        raise _conflict(exc) from exc
+
+
+@router.post("/feed/{execution_id}/schedule", response_model=ExecutionRecord)
+async def schedule(execution_id: str, body: ScheduleDraftRequest, container: AppContainer = Depends(get_container)):
+    """Approve the draft and post it once at the chosen time, or make it the first post of a repeating schedule.
+
+    Times without an offset are India time, as on the Create page.
+    """
+    agent = _agent(container)
+    try:
+        if body.repeat is None:
+            if body.when is None:
+                raise AgentError("Pick a time in the future, or use Post now")
+            when = body.when if body.when.tzinfo else body.when.replace(tzinfo=ZoneInfo(container.settings.default_timezone))
+            return await agent.schedule(execution_id, when)
+
+        config = ScheduleConfigInput(frequency=Frequency(body.repeat), start_date=body.when, end_date=body.end)
+        try:
+            window = container.schedules.resolve_window(config)  # checks start/end before anything is posted
+        except ScheduleValidationError as exc:
+            raise HTTPException(HTTP_422, str(exc).replace("start_date", "Start").replace("end_date", "End")) from exc
+        repeat = container.schedules.pending(config, window)
+        if container.schedules.starts_now(window[0]):
+            return await agent.post_now(execution_id, repeat=repeat)
+        return await agent.schedule(execution_id, window[0], repeat=repeat)
+    except (AgentError, ApprovalError) as exc:
+        raise _conflict(exc) from exc
+
+
+@router.post("/feed/{execution_id}/post-now", response_model=ExecutionRecord)
+async def post_now(execution_id: str, container: AppContainer = Depends(get_container)):
+    try:
+        return await _agent(container).post_now(execution_id)
+    except (AgentError, ApprovalError) as exc:
+        raise _conflict(exc) from exc
 
 
 @router.post("/feed/{execution_id}/skip", response_model=ExecutionRecord)
 async def skip(execution_id: str, container: AppContainer = Depends(get_container)):
     try:
         return await _agent(container).skip(execution_id)
-    except AgentError as exc:
-        raise _bad(exc) from exc
+    except (AgentError, ApprovalError) as exc:
+        raise _conflict(exc) from exc
 
 
 @router.post("/queue/{execution_id}/unqueue", response_model=ExecutionRecord)
@@ -108,20 +157,20 @@ async def unqueue(execution_id: str, container: AppContainer = Depends(get_conta
     try:
         return await _agent(container).unqueue(execution_id)
     except AgentError as exc:
-        raise _bad(exc) from exc
+        raise _conflict(exc) from exc
 
 
 @router.post("/queue/{execution_id}/post-now", response_model=ExecutionRecord)
-async def post_now(execution_id: str, container: AppContainer = Depends(get_container)):
+async def queue_post_now(execution_id: str, container: AppContainer = Depends(get_container)):
     try:
         return await _agent(container).post_now(execution_id)
-    except AgentError as exc:
-        raise _bad(exc) from exc
+    except (AgentError, ApprovalError) as exc:
+        raise _conflict(exc) from exc
 
 
 @router.get("/queue", response_model=list[QueueItem])
 async def queue(days: int = Query(7, ge=1, le=31), container: AppContainer = Depends(get_container)):
-    """Everything going out in the next ``days``: kept agent posts and upcoming schedule runs."""
+    """What the selected brand has going out in the next ``days``: scheduled drafts and repeating schedules."""
     until = datetime.now(timezone.utc) + timedelta(days=days)
     items: list[QueueItem] = []
     for r in await _agent(container).queued():

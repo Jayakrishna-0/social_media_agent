@@ -1,17 +1,13 @@
 """Brand profile (learned once from the user's website) and the daily posting agent's settings."""
 from __future__ import annotations
 
-import re
-from datetime import date, datetime
-from typing import Optional
+from datetime import datetime
+from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.schemas.input_schema import ImageMode, Platform
+from app.schemas.input_schema import Platform, VideoStyle, VideoVoice
 from app.schemas.post_schema import utcnow
-
-_TIME = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
-
 
 def _clean_list(values: list[str], limit: int, max_len: int) -> list[str]:
     out: list[str] = []
@@ -40,53 +36,55 @@ class BrandAnalysis(BaseModel):
     )
 
 
-class AgentSettings(BaseModel):
-    """The daily posting agent: makes tomorrow's posts each evening for the user to keep or skip."""
+class GenerateRequest(BaseModel):
+    """The Feed's "make posts" panel: which brand, what media, where, and when they should go out."""
 
     model_config = ConfigDict(extra="forbid")
 
-    enabled: bool = False
-    auto_post: bool = False  # true: posts go into the queue without review
-    posts_per_day: int = Field(default=1, ge=1, le=3)
-    post_times: list[str] = Field(default_factory=lambda: ["10:00"], description="HH:MM in the user's timezone, one per post")
+    brand_id: str = Field(min_length=1, max_length=64)
+    media: Literal["image", "video", "image_video", "text"] = "image"
+    video_seconds: int = Field(default=5, ge=5, le=60, description="Video length when media includes a video")
+    video_style: Optional[VideoStyle] = None  # None = the server default (VIDEO_STYLE)
+    video_voice: Optional[VideoVoice] = None  # None = the server default; "none" = no voice-over
+    video_sfx: bool = False  # sound effects (whoosh, pop, click)
     platforms: list[Platform] = Field(default_factory=lambda: [Platform.LINKEDIN], min_length=1)
-    image_mode: ImageMode = ImageMode.AUTO  # auto = design a poster; none = text-only posts
-    generate_at: str = "20:00"  # when tomorrow's posts are made
-    timezone: str = "Asia/Kolkata"
-
-    @field_validator("post_times")
-    @classmethod
-    def _times(cls, v: list[str]) -> list[str]:
-        times = sorted({t.strip() for t in v if t.strip()})
-        bad = [t for t in times if not _TIME.match(t)]
-        if bad:
-            raise ValueError(f"Times must be HH:MM (24-hour): {bad}")
-        if not times:
-            raise ValueError("Give at least one posting time")
-        return times[:3]
-
-    @field_validator("generate_at")
-    @classmethod
-    def _generate_at(cls, v: str) -> str:
-        if not _TIME.match(v.strip()):
-            raise ValueError("generate_at must be HH:MM (24-hour)")
-        return v.strip()
+    post_times: list[datetime] = Field(min_length=1, max_length=3, description="When each post should go out (one post per time)")
+    suggestion: Optional[str] = Field(default=None, max_length=600, description="Optional direction for the AI")
 
     @field_validator("platforms")
     @classmethod
     def _dedupe(cls, v: list[Platform]) -> list[Platform]:
         return list(dict.fromkeys(v))
 
-    @field_validator("timezone")
-    @classmethod
-    def _tz(cls, v: str) -> str:
-        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-        try:
-            ZoneInfo(v)
-        except (ZoneInfoNotFoundError, ValueError) as exc:
-            raise ValueError(f"Unknown timezone: {v}") from exc
-        return v
+class DraftTextEdit(BaseModel):
+    """The user's own words for one platform of a draft."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    platform: Platform
+    text: str = Field(min_length=1, max_length=4096)
+
+
+class RegenerateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    suggestion: Optional[str] = Field(default=None, max_length=600, description="What to change, in the user's words")
+
+
+class ScheduleDraftRequest(BaseModel):
+    """Feed "When?", as on the Create page. Times without an offset are India time (Asia/Kolkata).
+
+    * once:   ``when`` (required, in the future) -> this draft is posted once at that time;
+    * repeat: ``repeat`` = hourly / every_6_hours / every_12_hours / daily, optional ``when`` (start;
+      empty = post this draft now) and ``end`` -> this draft is the first post, then a fresh post
+      goes out on that rhythm until ``end``.
+    """
+    model_config = ConfigDict(extra="forbid")
+
+    when: Optional[datetime] = None
+    repeat: Optional[Literal["hourly", "every_6_hours", "every_12_hours", "daily"]] = None
+    end: Optional[datetime] = None
 
 
 class BrandFields(BaseModel):
@@ -104,7 +102,6 @@ class BrandFields(BaseModel):
     key_facts: list[str] = Field(default_factory=list)
     avoid: str = Field(default="", max_length=600, description="Things posts must never say or claim")
     use_in_posts: bool = True  # every post and schedule is written as this brand
-    agent: AgentSettings = Field(default_factory=AgentSettings)
 
     @field_validator("competitors")
     @classmethod
@@ -125,15 +122,18 @@ class BrandFields(BaseModel):
 class BrandProfile(BrandFields):
     model_config = ConfigDict(extra="ignore")
 
+    brand_id: str
     user_id: str
+    # The Composio user id this brand's accounts are connected under. None for the default brand,
+    # which uses the user's own id (so connections made before brands existed keep working).
+    composio_user_id: Optional[str] = None
+    is_default: bool = False
     theme_color: Optional[str] = None  # from the website, for posters
     logo_urls: list[str] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
     analyzed_at: Optional[datetime] = None
-    # agent bookkeeping (not editable)
-    last_planned_for: Optional[date] = None  # the day whose posts were last made
-    pillar_cursor: int = 0  # rotates through the content pillars
+    pillar_cursor: int = 0  # the Feed rotates through the content pillars
 
 
 class AnalyzeRequest(BaseModel):
