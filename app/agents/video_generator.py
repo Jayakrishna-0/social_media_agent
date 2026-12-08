@@ -24,7 +24,7 @@ from typing import Any, Optional
 
 from pydantic import BaseModel
 
-from app.agents.claude_code import cli_path, run_subprocess_safe, usage_metrics
+from app.agents.claude_code import buffer_options, cli_path, run_subprocess_safe, usage_metrics
 from app.utils.token_usage import record_usage
 from app.config import Settings
 from app.schemas.post_schema import VideoResult, VideoStatus
@@ -431,6 +431,7 @@ Look at the ones you use (Read the file) before placing them. Show the product w
             max_turns=s.video_max_turns,
             max_budget_usd=s.video_max_budget_usd,
             cli_path=cli_path(s),
+            **buffer_options(s, ClaudeAgentOptions),
         )
 
     async def run_session(self, prompt: str, options: Any, state: SessionState, transcript: Path) -> None:

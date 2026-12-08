@@ -80,6 +80,9 @@ class Settings(BaseSettings):
     claude_code_model: str = "claude-sonnet-5-5"
     claude_code_cli_path: Optional[str] = None  # default: `claude` found on PATH
     claude_code_timeout_seconds: float = 180.0
+    # Largest single message the Claude Code CLI may send back. The SDK default (1 MB) is too small
+    # when it reads a screenshot or image (sent base64), which killed the whole video session.
+    claude_code_max_buffer_mb: int = 32
 
     # --- Motion-graphics video (Claude Code writes a GSAP film, Node + ffmpeg render it) ----
     video_enabled: bool = True

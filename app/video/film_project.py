@@ -56,6 +56,16 @@ def _kill_tree(p: subprocess.Popen) -> None:
         p.kill()
 
 
+def _first_error_line(text: str, limit: int = 160) -> str:
+    """The line of a Node failure that says what went wrong (not the tail of its process dump)."""
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    for ln in lines:
+        low = ln.lower()
+        if "error" in low or "not found" in low or "cannot" in low or "404" in low:
+            return ln[:limit]
+    return (lines[0] if lines else "unknown error")[:limit]
+
+
 def _run(
     cmd: list[str], cwd: Path, timeout: float,
     procs: Optional[set] = None, on_line: Optional[Callable[[str], None]] = None,
@@ -182,7 +192,7 @@ class FilmProject:
         except RenderError as exc:
             if not self.font or self.font == default:
                 raise
-            log.info("  brand font '%s' not available (%s); using '%s'", self.font, str(exc)[-120:], default or "Inter")
+            log.info("  brand font '%s' not available (%s); using '%s'", self.font, _first_error_line(str(exc)), default or "Inter")
             self.font = None
             _run(cmd + (["--font", default] if default else []), cwd=new.parent, timeout=300)
         template = self.film / "film.html"

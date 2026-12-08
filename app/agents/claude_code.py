@@ -38,6 +38,18 @@ def cli_path(settings: Any) -> Optional[str]:
     return settings.claude_code_cli_path or shutil.which("claude")
 
 
+def buffer_options(settings: Any, options_cls: Any) -> dict[str, int]:
+    """``max_buffer_size`` for ClaudeAgentOptions: the largest single message the CLI may send back.
+
+    The SDK default is 1 MB; one Read of a screenshot or image (sent base64) is often larger, and the
+    whole session then dies with "JSON message exceeded maximum buffer size". Left out on SDK
+    versions without the option.
+    """
+    if "max_buffer_size" not in getattr(options_cls, "__dataclass_fields__", {}):
+        return {}
+    return {"max_buffer_size": int(settings.claude_code_max_buffer_mb) * 1024 * 1024}
+
+
 async def run_subprocess_safe(factory: Callable[[], Awaitable[T]]) -> T:
     """Await ``factory()`` on an event loop that can start subprocesses (the claude CLI).
 
@@ -116,6 +128,7 @@ async def claude_code_ask(agent: Any, prompt: str, schema: type[BaseModel], imag
         setting_sources=[],  # never load ~/.claude settings, CLAUDE.md or project skills
         cwd=str(image_paths[0].parent if image_paths else settings.data_dir),
         cli_path=cli_path(settings),
+        **buffer_options(settings, ClaudeAgentOptions),
     )
 
     async def run() -> tuple[Any, Optional[dict]]:
