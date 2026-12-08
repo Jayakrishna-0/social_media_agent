@@ -59,6 +59,7 @@ class DiscoveredGroup(BaseModel):
 class WhatsAppGroup(BaseModel):
     group_id: str
     user_id: Optional[str] = None  # owner (two users can both be in the same group)
+    brand_id: Optional[str] = None  # each brand's WhatsApp account has its own groups
     name: str
     selected: bool = False
     enabled: bool = True

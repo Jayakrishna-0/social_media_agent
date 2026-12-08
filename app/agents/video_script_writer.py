@@ -22,7 +22,7 @@ def speech_budget(max_seconds: int) -> int:
 
 def line_count(max_seconds: int) -> int:
     """About one scene per 4-5 s of speech: 2 lines in a 10 s video, 6 in a 60 s one."""
-    return max(2, min(6, round(speech_budget(max_seconds) / 4.5)))
+    return max(1 if max_seconds <= 8 else 2, min(6, round(speech_budget(max_seconds) / 4.5)))
 
 
 class NarrationLine(BaseModel):

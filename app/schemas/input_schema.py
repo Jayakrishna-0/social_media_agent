@@ -45,8 +45,19 @@ VideoVoice = Literal[
 ]
 
 
+RETIRED_PREFERENCES = frozenset({"design_tier", "image_shape"})
+
+
 class ContentPreferences(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_retired_fields(cls, data):
+        # Posts saved by older versions carry settings that no longer exist; ignore them so those posts still load.
+        if isinstance(data, dict):
+            return {k: v for k, v in data.items() if k not in RETIRED_PREFERENCES}
+        return data
 
     tone: str = Field(default="professional", max_length=60)
     audience: Optional[str] = Field(default=None, max_length=200)
@@ -68,7 +79,7 @@ class ContentPreferences(BaseModel):
     # Motion-graphics video written by Claude Code and rendered locally (takes several minutes).
     video_mode: Literal["none", "generate"] = "none"
     video_aspect: Literal["16x9", "9x16", "1x1"] = "16x9"
-    video_max_seconds: int = Field(default=30, ge=10, le=60)
+    video_max_seconds: int = Field(default=5, ge=5, le=60)  # 5 s default: short clips for feeds
     video_voice: Optional[VideoVoice] = None  # None = the server default (VIDEO_VOICE)
     video_style: Optional[VideoStyle] = None  # None = the server default (VIDEO_STYLE)
     video_sfx: Optional[bool] = None  # sound effects; None = the server default (VIDEO_SFX)

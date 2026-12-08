@@ -454,15 +454,15 @@ class AccountResolver:
 
     async def get(self, refresh: bool = False) -> AccountLookup:
         user = current_user()
-        async with self._locks.setdefault(user.user_id, asyncio.Lock()):
+        async with self._locks.setdefault(user.composio_user_id, asyncio.Lock()):
             cached = self._cached.get()
             if cached is not None and not refresh:
                 return cached
-            pinned = self.pinned_id if user.is_owner else None
+            pinned = self.pinned_id if user.uses_env_pins else None
             lookup = await self.client.lookup_account(self.toolkit, pinned)
             self._cached.set(lookup if lookup.state == "CONNECTED" else None)
             if lookup.state == "CONNECTED" and (cached is None or cached.account_id != lookup.account_id):
-                log.info("Using %s connected account %s for %s", self.toolkit, lookup.account_id, user.user_id)
+                log.info("Using %s connected account %s for %s", self.toolkit, lookup.account_id, user.scope_id)
             return lookup
 
     def reset(self) -> None:
@@ -471,7 +471,7 @@ class AccountResolver:
 
     def unpin(self) -> None:
         """Stop using the .env pin (it only ever applies to the owner)."""
-        if current_user().is_owner:
+        if current_user().uses_env_pins:
             self.pinned_id = None
 
 

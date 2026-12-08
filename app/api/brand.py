@@ -1,4 +1,4 @@
-"""Brand profile: read the website once (analyze), let the user edit, save. Used by every post."""
+"""Brands: several per login. Read a website once (analyze), let the user edit, save. Used by every post."""
 from __future__ import annotations
 
 from typing import Optional
@@ -9,17 +9,18 @@ from pydantic import Field, field_validator
 
 from app.dependencies import HTTP_422, AppContainer, get_container, rate_limit
 from app.schemas.brand_schema import AnalyzeRequest, AnalyzeResponse, BrandFields, BrandProfile
+from app.storage.brand_store import BrandError
 from app.tools.website_tools import WebsiteError, fetch_website, find_url, locate_website
 from app.utils.logger import get_logger
 from app.utils.retry_handler import PermanentError
 
-router = APIRouter(prefix="/api/brand", tags=["brand"])
+router = APIRouter(prefix="/api/brands", tags=["brands"])
 log = get_logger(__name__)
 
 
 class BrandSaveRequest(BrandFields):
     theme_color: Optional[str] = Field(default=None, max_length=9)
-    logo_urls: Optional[list[str]] = None  # from the analysis; None keeps what is saved
+    logo_urls: Optional[list[str]] = None  # from an analysis; None keeps what is saved
 
     @field_validator("logo_urls")
     @classmethod
@@ -36,15 +37,56 @@ class BrandSaveRequest(BrandFields):
         return v
 
 
-@router.get("", response_model=Optional[BrandProfile])
-async def get_brand(container: AppContainer = Depends(get_container)):
-    """The user's brand profile, or null before the one-time setup."""
-    return await container.brands.get()
+def _bad(exc: BrandError) -> HTTPException:
+    code = status.HTTP_404_NOT_FOUND if "not found" in str(exc).lower() else HTTP_422
+    return HTTPException(code, str(exc))
+
+
+async def _save(container: AppContainer, body: BrandSaveRequest, brand_id: Optional[str]) -> BrandProfile:
+    fields = BrandFields.model_validate(body.model_dump(exclude={"theme_color", "logo_urls"}))
+    analyzed = body.logo_urls is not None  # the form sends the analysis' logos only after an analysis
+    try:
+        return await container.brands.save(fields, brand_id=brand_id, theme_color=body.theme_color if analyzed else None,
+                                           logo_urls=body.logo_urls, analyzed=analyzed)
+    except BrandError as exc:
+        raise _bad(exc) from exc
+
+
+@router.get("", response_model=list[BrandProfile])
+async def list_brands(container: AppContainer = Depends(get_container)):
+    """All of the user's brands (the first is their default brand)."""
+    return await container.brands.list()
+
+
+@router.post("", response_model=BrandProfile, status_code=status.HTTP_201_CREATED)
+async def create_brand(body: BrandSaveRequest, container: AppContainer = Depends(get_container)):
+    return await _save(container, body, None)
+
+
+@router.get("/{brand_id}", response_model=BrandProfile)
+async def get_brand(brand_id: str, container: AppContainer = Depends(get_container)):
+    brand = await container.brands.get(brand_id)
+    if brand is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Brand not found")
+    return brand
+
+
+@router.put("/{brand_id}", response_model=BrandProfile)
+async def update_brand(brand_id: str, body: BrandSaveRequest, container: AppContainer = Depends(get_container)):
+    return await _save(container, body, brand_id)
+
+
+@router.delete("/{brand_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_brand(brand_id: str, container: AppContainer = Depends(get_container)):
+    try:
+        await container.brands.delete(brand_id)
+    except BrandError as exc:
+        raise _bad(exc) from exc
 
 
 @router.post("/analyze", response_model=AnalyzeResponse, dependencies=[Depends(rate_limit)])
 async def analyze_brand(body: AnalyzeRequest, container: AppContainer = Depends(get_container)):
-    """Read the website and draft the profile. Nothing is saved: the user reviews it first."""
+    """Read the website and draft a profile. Nothing is saved: the user reviews it first."""
     if not container.brand_analyzer.llm_available:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "The AI is not configured on the server")
     try:
@@ -53,26 +95,14 @@ async def analyze_brand(body: AnalyzeRequest, container: AppContainer = Depends(
     except (WebsiteError, PermanentError) as exc:
         raise HTTPException(HTTP_422, f"Could not read that website: {exc}") from exc
     analysis = await container.brand_analyzer.run(page)
-    existing = await container.brands.get()
     draft = BrandFields(
         website_url=page.url,
-        name=analysis.name[:120] or page.name,
+        name=(analysis.name or page.name)[:120],
         product=analysis.product[:600],
         audience=analysis.audience[:400],
         voice=analysis.voice[:300],
         competitors=analysis.competitors,
         content_pillars=analysis.content_pillars,
         key_facts=analysis.key_facts,
-        avoid=existing.avoid if existing else "",
-        use_in_posts=existing.use_in_posts if existing else True,
-        agent=existing.agent if existing else BrandFields.model_fields["agent"].default_factory(),
     )
     return AnalyzeResponse(draft=draft, theme_color=page.theme_color, logo_urls=page.logo_urls[:6])
-
-
-@router.put("", response_model=BrandProfile)
-async def save_brand(body: BrandSaveRequest, container: AppContainer = Depends(get_container)):
-    fields = BrandFields.model_validate(body.model_dump(exclude={"theme_color", "logo_urls"}))
-    analyzed = body.logo_urls is not None  # the form sends the analysis' logos only after an analysis
-    return await container.brands.save(fields, theme_color=body.theme_color if analyzed else None,
-                                       logo_urls=body.logo_urls, analyzed=analyzed)

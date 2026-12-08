@@ -29,7 +29,7 @@ router = APIRouter(prefix="/api/connectors", tags=["connectors"])
 log = get_logger(__name__)
 ENV_PATH = PROJECT_ROOT / ".env"
 
-# Per user: (time checked, statuses). Each check costs one Composio request per app, so the
+# Per connected-account owner (user, or brand): (time checked, statuses). Each check costs one Composio request per app, so the
 # Connections page and the "waiting for approval" polling are served from here for a short while.
 _status_cache: dict[str, tuple[float, list[ConnectorStatus]]] = {}
 # One connect/disconnect per user and app at a time (a double click must not run twice).
@@ -69,20 +69,20 @@ async def _check(platform: Platform, connector: BaseConnector) -> ConnectorStatu
 
 
 async def _statuses(container: AppContainer, user: UserContext, refresh: bool) -> list[ConnectorStatus]:
-    cached = _status_cache.get(user.user_id)
+    cached = _status_cache.get(user.composio_user_id)
     ttl = container.settings.connector_status_cache_seconds
     if cached and not refresh and time.monotonic() - cached[0] < ttl:
         return cached[1]
     # every app at once: one slow platform does not hold up the others
     results = list(await asyncio.gather(*(_check(p, c) for p, c in container.connectors.items())))
-    _status_cache[user.user_id] = (time.monotonic(), results)
+    _status_cache[user.composio_user_id] = (time.monotonic(), results)
     return results
 
 
 async def _save_status(container: AppContainer, user: UserContext, result: ConnectorStatus) -> None:
     """Keep the latest state after a connect/disconnect (not on every read, which would mean a disk write per view)."""
-    record = to_record(result) | {"user_id": user.user_id}
-    await container.storage.upsert(Collection.CONNECTOR_STATUS, f"status:{user.user_id}:{result.platform.value}", record)
+    record = to_record(result) | {"user_id": user.user_id, "brand_id": user.brand_id}
+    await container.storage.upsert(Collection.CONNECTOR_STATUS, f"status:{user.scope_id}:{result.platform.value}", record)
 
 
 def _connector(container: AppContainer, platform: Platform) -> BaseConnector:
@@ -93,7 +93,7 @@ def _connector(container: AppContainer, platform: Platform) -> BaseConnector:
 
 
 def _action_lock(user: UserContext, platform: Platform) -> asyncio.Lock:
-    lock = _action_locks.setdefault((user.user_id, platform), asyncio.Lock())
+    lock = _action_locks.setdefault((user.composio_user_id, platform), asyncio.Lock())
     if lock.locked():
         raise HTTPException(status.HTTP_409_CONFLICT, f"{platform.value} is already being connected or disconnected")
     return lock
@@ -135,14 +135,14 @@ async def connector_status(refresh: bool = False, platform: Optional[Platform] =
     """
     if platform is None:
         return await _statuses(container, user, refresh)
-    cached = _status_cache.get(user.user_id)
+    cached = _status_cache.get(user.composio_user_id)
     if cached and not refresh:
         hit = [s for s in cached[1] if s.platform == platform]
         if hit and time.monotonic() - cached[0] < container.settings.connector_status_cache_seconds:
             return hit
     result = await _check(platform, _connector(container, platform))
     if cached:  # keep the rest of the cached page, with this app up to date
-        _status_cache[user.user_id] = (cached[0], [result if s.platform == platform else s for s in cached[1]])
+        _status_cache[user.composio_user_id] = (cached[0], [result if s.platform == platform else s for s in cached[1]])
     return [result]
 
 
@@ -156,9 +156,9 @@ async def connect_platform(platform: Platform, body: Optional[ConnectRequest] = 
             redirect_url = await connector.connect(body.callback_url if body else None)
         except Exception as exc:
             raise _upstream_error("connect", platform, exc) from exc
-        if connector.mode != "mock" and user.is_owner:
+        if connector.mode != "mock" and user.uses_env_pins:
             await _forget_env_pin(container, platform)
-        forget_cached_status(user.user_id)
+        forget_cached_status(user.composio_user_id)
         current = None
         if not redirect_url:
             current = await _check(platform, connector)
@@ -178,10 +178,10 @@ async def disconnect_platform(platform: Platform, user: UserContext = Depends(ge
         if platform == Platform.WHATSAPP:
             # The saved groups belong to the old account; the next account's groups are found afresh.
             cleared = await container.group_manager.clear()
-            log.info("Cleared %d saved WhatsApp group(s) of %s after disconnect", cleared, user.user_id)
-        if connector.mode != "mock" and user.is_owner:
+            log.info("Cleared %d saved WhatsApp group(s) of %s after disconnect", cleared, user.scope_id)
+        if connector.mode != "mock" and user.uses_env_pins:
             await _forget_env_pin(container, platform)
-        forget_cached_status(user.user_id)
+        forget_cached_status(user.composio_user_id)
         result = await _check(platform, connector)
         await _save_status(container, user, result)
     return result

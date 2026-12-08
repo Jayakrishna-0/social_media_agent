@@ -313,6 +313,7 @@ class FeedState(str, Enum):
 class ExecutionRecord(BaseModel):
     execution_id: str
     user_id: Optional[str] = None  # owner; None = saved before accounts existed (the owner account)
+    brand_id: Optional[str] = None  # which of the owner's brands; None = their default brand
     execution_type: ExecutionType
     status: ExecutionStatus = ExecutionStatus.PENDING
     schedule_id: Optional[str] = None

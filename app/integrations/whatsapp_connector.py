@@ -74,7 +74,7 @@ class WhatsAppConnector(GroupCapableConnector):
         self._account = AccountResolver(client, TOOLKIT, settings.whatsapp_connected_account_id)
         # Per user: each account has its own sender number, and whether it can message groups
         # depends on that number. The WHATSAPP_PHONE_NUMBER_ID pin applies to the owner only.
-        self._phone_ids: PerUser[str] = PerUser(lambda u: settings.whatsapp_phone_number_id if u.is_owner else None)
+        self._phone_ids: PerUser[str] = PerUser(lambda u: settings.whatsapp_phone_number_id if u.uses_env_pins else None)
         self._caps: PerUser[ConnectorCapabilities] = PerUser()
         self._locks: dict[str, asyncio.Lock] = {}
 
@@ -96,7 +96,7 @@ class WhatsAppConnector(GroupCapableConnector):
 
     @property
     def _lock(self) -> asyncio.Lock:
-        return self._locks.setdefault(current_user().user_id, asyncio.Lock())
+        return self._locks.setdefault(current_user().composio_user_id, asyncio.Lock())
 
     def invalidate(self) -> None:
         self._caps.reset()

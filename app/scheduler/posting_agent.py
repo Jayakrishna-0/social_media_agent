@@ -1,62 +1,60 @@
-"""The daily posting agent.
+"""The posting agent behind the Feed.
 
-Each evening (AgentSettings.generate_at, in the user's timezone) it makes the next day's posts from
-the brand profile, one per posting time, rotating through the brand's content pillars. They wait in
-the user's Feed (status AWAITING_APPROVAL, feed_state "new"):
+The user picks a brand, the media (image, video, both or text), the platforms and when each post
+should go out; the agent makes one draft per time, rotating through the brand's content themes. Each
+draft waits in the Feed (status AWAITING_APPROVAL, feed_state "new") where the user can edit its
+text, regenerate the text or the image (with suggestions), then:
 
-* Keep  -> feed_state "kept": published automatically at its planned time (at once if that has passed).
-* Skip  -> discarded; nothing is published.
-* auto_post -> made posts are kept straight away.
+* Schedule -> feed_state "kept" with a time: published automatically at that time;
+* Post now -> published at once;
+* Skip     -> discarded, nothing is published.
 
-``tick()`` runs every minute in the process that owns the scheduler: it plans each user's next day
-when due and publishes kept posts whose time has come.
+``tick()`` runs every minute in the process that owns the scheduler and publishes scheduled drafts
+whose time has come, as their own user and brand.
 """
 from __future__ import annotations
 
 import asyncio
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Awaitable, Callable, Optional
-from zoneinfo import ZoneInfo
 
 from app.auth.context import UserContext, as_user, owner_of
-from app.schemas.brand_schema import BrandProfile
-from app.schemas.input_schema import ContentPreferences, PostRequest
+from app.schemas.brand_schema import BrandProfile, GenerateRequest
+from app.schemas.input_schema import ContentPreferences, ImageMode, Platform, PostRequest
 from app.schemas.post_schema import ExecutionRecord, ExecutionStatus, ExecutionType, FeedState, WorkflowTrigger, utcnow
 from app.storage.base_storage import Collection
+from app.storage.brand_store import BrandStore
 from app.storage.history_manager import new_execution_id
 from app.utils.logger import get_logger
 
 if TYPE_CHECKING:
     from app.agents.orchestrator import OrchestratorAgent
     from app.auth.users import UserStore
-    from app.storage.brand_store import BrandStore
     from app.storage.history_manager import HistoryManager
 
 log = get_logger(__name__)
 
 DEFAULT_PILLAR = "why customers choose us"
 _WAITING = (ExecutionStatus.PENDING, ExecutionStatus.RUNNING, ExecutionStatus.AWAITING_APPROVAL)
+MEDIA_LABELS = {"image": "an image", "video": "a video", "image_video": "an image and a video", "text": "text only"}
 
 
 class AgentError(ValueError):
     pass
 
 
-def slot_times(profile: BrandProfile, day: date) -> list[datetime]:
-    """The posting times of ``day`` in the user's timezone (as aware datetimes)."""
-    tz = ZoneInfo(profile.agent.timezone)
-    times = profile.agent.post_times[: profile.agent.posts_per_day]
-    return [datetime.combine(day, time.fromisoformat(t), tz) for t in times]
-
-
-def next_slots(profile: BrandProfile, now: Optional[datetime] = None) -> list[datetime]:
-    """The next occurrence of each posting time (later today, else tomorrow)."""
-    tz = ZoneInfo(profile.agent.timezone)
-    now = (now or datetime.now(timezone.utc)).astimezone(tz)
-    slots = []
-    for slot in slot_times(profile, now.date()):
-        slots.append(slot if slot > now + timedelta(minutes=5) else slot + timedelta(days=1))
-    return sorted(slots)
+def media_preferences(media: str, audience: Optional[str], video_seconds: int = 5, video_style: Optional[str] = None,
+                      video_voice: Optional[str] = None, video_sfx: bool = False) -> ContentPreferences:
+    """What to make for each draft: image, video (length, style, voice-over, sound effects), both, or text only."""
+    base = dict(post_style="promotional", audience=(audience or "")[:200] or None, video_max_seconds=video_seconds,
+                video_style=video_style, video_voice=video_voice, video_sfx=video_sfx)
+    if media == "video":
+        return ContentPreferences(**base, image_mode=ImageMode.NONE, video_mode="generate")
+    if media == "image_video":
+        return ContentPreferences(**base, image_mode=ImageMode.AUTO, video_mode="generate", media_mix="both")
+    if media == "text":
+        return ContentPreferences(**base, image_mode=ImageMode.NONE)
+    return ContentPreferences(**base, image_mode=ImageMode.AUTO)
 
 
 class PostingAgent:
@@ -64,94 +62,145 @@ class PostingAgent:
         self,
         orchestrator: "OrchestratorAgent",
         history: "HistoryManager",
-        brands: "BrandStore",
+        brands: BrandStore,
         users: "UserStore",
         run_task: Callable[[Awaitable, str], asyncio.Task],
+        video_available: Callable[[], bool] = lambda: True,
+        after_publish: Optional[Callable[[ExecutionRecord], Awaitable[object]]] = None,
     ):
         self.orchestrator = orchestrator
         self.history = history
         self.brands = brands
         self.users = users
         self.run_task = run_task
-        self._planning: set[str] = set()  # users whose posts are being made right now
+        self.video_available = video_available
+        # Starts the repeating schedule a draft was waiting on (Feed "Repeat on a schedule").
+        self.after_publish = after_publish
+        self._making: set[str] = set()  # "<user>:<brand>" whose drafts are being made right now
 
-    # ------------------------------------------------------------------ making posts
-    def is_planning(self, user_id: str) -> bool:
-        return user_id in self._planning
+    # ------------------------------------------------------------------ contexts
+    async def _base(self, user_id: str) -> Optional[UserContext]:
+        user = await self.users.get(user_id)
+        return user.context() if user else None
 
-    def _request(self, profile: BrandProfile, pillar: str) -> PostRequest:
-        prefs = ContentPreferences(
-            post_style="promotional",
-            image_mode=profile.agent.image_mode,
-            audience=profile.audience[:200] or None,
-        )
-        # the pillar is the topic: each one keeps its own history, so its angles never repeat
-        return PostRequest(topic=f"{profile.name}: {pillar}"[:300], platforms=list(profile.agent.platforms),
-                           preferences=prefs, require_approval=True)
+    async def brand_context(self, user_id: str, brand_id: Optional[str]) -> Optional[UserContext]:
+        """Act as this user's brand: its own Composio id and data (None when either is gone)."""
+        base = await self._base(user_id)
+        if base is None:
+            return None
+        if not brand_id:
+            return base
+        brand = await self.brands.get(brand_id, user_id=user_id)
+        return BrandStore.context(base, brand) if brand else None
 
-    async def start_planning(self, user: UserContext, profile: BrandProfile, slots: list[datetime]) -> list[ExecutionRecord]:
-        """Register one draft per slot now (so the Feed shows them at once) and make them in the background."""
-        if not profile.agent.platforms:
-            raise AgentError("Choose at least one platform for the agent")
-        if user.user_id in self._planning:
-            raise AgentError("Posts are already being made; they will appear in your feed shortly")
-        pillars = profile.content_pillars or [DEFAULT_PILLAR]
+    @staticmethod
+    def _key(ctx: UserContext) -> str:
+        return f"{ctx.user_id}:{ctx.brand_id or ''}"
+
+    def is_making(self, ctx: UserContext) -> bool:
+        return self._key(ctx) in self._making
+
+    # ------------------------------------------------------------------ making drafts
+    async def generate(self, user: UserContext, body: GenerateRequest) -> tuple[UserContext, list[ExecutionRecord]]:
+        """Register one draft per posting time (the Feed shows them at once) and make them in the background."""
+        brand = await self.brands.get(body.brand_id, user_id=user.user_id)
+        if brand is None:
+            raise AgentError("Brand not found")
+        if body.media == "text" and Platform.INSTAGRAM in body.platforms:
+            raise AgentError("Instagram posts need an image or a video")
+        if body.media in ("video", "image_video") and not self.video_available():
+            raise AgentError("Video is turned off on this server (VIDEO_ENABLED=false)")
+        now = utcnow()
+        times = sorted({t if t.tzinfo else t.replace(tzinfo=timezone.utc) for t in body.post_times})
+        if any(t < now + timedelta(minutes=1) for t in times):
+            raise AgentError("Every posting time must be in the future")
+        ctx = await self.brand_context(user.user_id, brand.brand_id)
+        if ctx is None:
+            raise AgentError("Brand not found")
+        if self.is_making(ctx):
+            raise AgentError("Posts are already being made for this brand; they will appear in your feed shortly")
+
+        pillars = brand.content_pillars or [DEFAULT_PILLAR]
+        prefs = media_preferences(body.media, brand.audience, body.video_seconds, body.video_style,
+                                  body.video_voice, body.video_sfx)
         triggers = []
-        for i, slot in enumerate(slots):
-            pillar = pillars[(profile.pillar_cursor + i) % len(pillars)]
-            triggers.append(WorkflowTrigger(
-                execution_id=new_execution_id(), execution_type=ExecutionType.AGENT,
-                request=self._request(profile, pillar), planned_for=slot,
-            ))
-        with as_user(user):
+        for i, when in enumerate(times):
+            pillar = pillars[(brand.pillar_cursor + i) % len(pillars)]
+            request = PostRequest(topic=f"{brand.name}: {pillar}"[:300], platforms=list(body.platforms),
+                                  preferences=prefs, require_approval=True)
+            triggers.append(WorkflowTrigger(execution_id=new_execution_id(), execution_type=ExecutionType.AGENT,
+                                            request=request, planned_for=when))
+        with as_user(ctx):
             records = [await self.orchestrator.register(t) for t in triggers]
-            await self.brands.mark_planned(user.user_id, max(s.date() for s in slots), len(slots))
-        self._planning.add(user.user_id)
-        self.run_task(self._make_all(user, triggers, profile.agent.auto_post), f"agent-{user.user_id}")
-        log.info("Agent making %d post(s) for %s", len(triggers), user.user_id)
-        return records
+        await self.brands.advance_pillars(brand.brand_id, len(triggers))
+        self._making.add(self._key(ctx))
+        self.run_task(self._make_all(ctx, triggers), f"drafts-{ctx.user_id}-{brand.brand_id}")
+        log.info("Making %d draft(s) with %s for brand %s", len(triggers), MEDIA_LABELS[body.media], brand.brand_id)
+        return ctx, records
 
-    async def _make_all(self, user: UserContext, triggers: list[WorkflowTrigger], auto_post: bool) -> None:
+    async def _make_all(self, ctx: UserContext, triggers: list[WorkflowTrigger]) -> None:
         try:
-            with as_user(user):
+            with as_user(ctx):
                 for trigger in triggers:  # one at a time: kind to the LLM, image and Composio limits
-                    record = await self.orchestrator.execute(trigger)
-                    if auto_post and record.status == ExecutionStatus.AWAITING_APPROVAL:
-                        await self.keep(record.execution_id, publish_if_due=False)
+                    await self.orchestrator.execute(trigger)
         finally:
-            self._planning.discard(user.user_id)
-
-    async def plan_now(self, user: UserContext) -> list[ExecutionRecord]:
-        """"Make posts now": drafts for the next occurrence of each posting time."""
-        with as_user(user):
-            profile = await self.brands.get(user.user_id)
-        if profile is None:
-            raise AgentError("Set up your brand first")
-        return await self.start_planning(user, profile, next_slots(profile))
+            self._making.discard(self._key(ctx))
 
     # ------------------------------------------------------------------ feed actions (as the user)
-    async def _require_agent_post(self, execution_id: str) -> ExecutionRecord:
+    async def _agent_post(self, execution_id: str) -> ExecutionRecord:
         record = await self.history.require(execution_id)
         if record.execution_type != ExecutionType.AGENT:
-            raise AgentError("This post is not from the posting agent")
+            raise AgentError("This post is not from the Feed")
         return record
 
-    async def keep(self, execution_id: str, publish_if_due: bool = True) -> ExecutionRecord:
-        await self._require_agent_post(execution_id)
+    async def schedule(self, execution_id: str, when: datetime, repeat: Optional[dict] = None) -> ExecutionRecord:
+        """Approve the draft and publish it automatically at ``when``.
+
+        ``repeat`` (from ``ScheduleManager.pending``) makes this draft the first post of a repeating
+        schedule, started once the draft goes out; without it the draft is posted once.
+        """
+        await self._agent_post(execution_id)
+        when = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+        if when < utcnow() + timedelta(minutes=1):
+            raise AgentError("Pick a time in the future, or use Post now")
 
         def apply(r: ExecutionRecord) -> None:
             if r.status != ExecutionStatus.AWAITING_APPROVAL:
                 raise AgentError("This post is not ready yet" if r.status in (ExecutionStatus.PENDING, ExecutionStatus.RUNNING)
                                  else f"This post is {r.status.value.lower().replace('_', ' ')}")
             r.feed_state = FeedState.KEPT
+            r.planned_for = when
+            r.pending_schedule = repeat
 
-        record = await self.history.update(execution_id, apply)
-        if publish_if_due and (record.planned_for is None or record.planned_for <= utcnow()):
-            return await self.orchestrator.publish_approved(execution_id)  # its time has passed: post now
+        return await self.history.update(execution_id, apply)
+
+    async def post_now(self, execution_id: str, repeat: Optional[dict] = None) -> ExecutionRecord:
+        """Publish the draft now. ``repeat`` starts a repeating schedule after it (see ``schedule``);
+        without it, a repeat chosen earlier (e.g. a queued post sent out early) is kept."""
+        await self._agent_post(execution_id)
+
+        def apply(r: ExecutionRecord) -> None:
+            if r.status != ExecutionStatus.AWAITING_APPROVAL:
+                raise AgentError(f"This post is {r.status.value.lower().replace('_', ' ')}")
+            r.feed_state = FeedState.KEPT
+            if repeat is not None:
+                r.pending_schedule = repeat
+
+        await self.history.update(execution_id, apply)
+        return await self._published(await self.orchestrator.publish_approved(execution_id))
+
+    async def _published(self, record: ExecutionRecord) -> ExecutionRecord:
+        """After a draft goes out: start the repeating schedule it was waiting on, if any."""
+        if record.pending_schedule and self.after_publish is not None:
+            try:
+                await self.after_publish(record)
+            except Exception:  # the post is out; a schedule problem must not hide that
+                log.exception("Post %s was published but its repeating schedule could not be started", record.execution_id)
+            return await self.history.require(record.execution_id)
         return record
 
     async def skip(self, execution_id: str) -> ExecutionRecord:
-        await self._require_agent_post(execution_id)
+        await self._agent_post(execution_id)
         await self.orchestrator.discard(execution_id)
 
         def apply(r: ExecutionRecord) -> None:
@@ -160,19 +209,16 @@ class PostingAgent:
         return await self.history.update(execution_id, apply)
 
     async def unqueue(self, execution_id: str) -> ExecutionRecord:
-        """Take a kept post out of the queue, back into the feed."""
-        await self._require_agent_post(execution_id)
+        """Take a scheduled draft back into the Feed (it will not go out until scheduled again)."""
+        await self._agent_post(execution_id)
 
         def apply(r: ExecutionRecord) -> None:
             if r.feed_state != FeedState.KEPT or r.status != ExecutionStatus.AWAITING_APPROVAL:
-                raise AgentError("Only queued posts that have not gone out yet can be moved back")
+                raise AgentError("Only scheduled posts that have not gone out yet can be moved back")
             r.feed_state = FeedState.NEW
+            r.pending_schedule = None  # choose once / repeat again when it is scheduled again
 
         return await self.history.update(execution_id, apply)
-
-    async def post_now(self, execution_id: str) -> ExecutionRecord:
-        await self.keep(execution_id, publish_if_due=False)
-        return await self.orchestrator.publish_approved(execution_id)
 
     async def feed(self) -> list[ExecutionRecord]:
         records = await self.history.list(limit=1_000_000)
@@ -188,51 +234,26 @@ class PostingAgent:
 
     # ------------------------------------------------------------------ every minute (system task)
     async def tick(self, now: Optional[datetime] = None) -> None:
-        now = now or datetime.now(timezone.utc)
         try:
-            await self._plan_due(now)
+            await self._publish_due(now or datetime.now(timezone.utc))
         except Exception:
-            log.exception("Agent planning failed")
-        try:
-            await self._publish_due(now)
-        except Exception:
-            log.exception("Publishing queued agent posts failed")
-
-    async def _user(self, user_id: str) -> Optional[UserContext]:
-        user = await self.users.get(user_id)
-        return user.context() if user else None
-
-    async def _plan_due(self, now: datetime) -> None:
-        for profile in await self.brands.with_agent_enabled():
-            tz = ZoneInfo(profile.agent.timezone)
-            local = now.astimezone(tz)
-            if local.time() < time.fromisoformat(profile.agent.generate_at):
-                continue
-            tomorrow = local.date() + timedelta(days=1)
-            if profile.last_planned_for is not None and profile.last_planned_for >= tomorrow:
-                continue
-            user = await self._user(profile.user_id)
-            if user is None or self.is_planning(user.user_id):
-                continue
-            try:
-                await self.start_planning(user, profile, slot_times(profile, tomorrow))
-            except AgentError as exc:
-                log.warning("Agent for %s not run: %s", profile.user_id, exc)
+            log.exception("Publishing scheduled feed posts failed")
 
     async def _publish_due(self, now: datetime) -> None:
         due = []
         for raw in await self.history.storage.list(Collection.HISTORY):
             if (raw.get("execution_type") == ExecutionType.AGENT.value and raw.get("feed_state") == FeedState.KEPT.value
-                    and raw.get("status") == ExecutionStatus.AWAITING_APPROVAL.value and raw.get("planned_for")):
-                if datetime.fromisoformat(raw["planned_for"]) <= now:
-                    due.append((owner_of(raw), raw["execution_id"]))
-        for user_id, execution_id in due:
-            user = await self._user(user_id)
-            if user is None:
+                    and raw.get("status") == ExecutionStatus.AWAITING_APPROVAL.value and raw.get("planned_for")
+                    and datetime.fromisoformat(raw["planned_for"]) <= now):
+                due.append((owner_of(raw), raw.get("brand_id"), raw["execution_id"]))
+        for user_id, brand_id, execution_id in due:
+            ctx = await self.brand_context(user_id, brand_id)
+            if ctx is None:
+                log.warning("Scheduled post %s: its user or brand no longer exists", execution_id)
                 continue
-            with as_user(user):
+            with as_user(ctx):
                 try:
-                    log.info("Publishing queued agent post %s", execution_id)
-                    await self.orchestrator.publish_approved(execution_id)
-                except Exception as exc:  # e.g. published by a click a moment ago
-                    log.warning("Queued post %s not published: %s", execution_id, exc)
+                    log.info("Publishing scheduled feed post %s", execution_id)
+                    await self._published(await self.orchestrator.publish_approved(execution_id))
+                except Exception as exc:  # e.g. posted by a click a moment ago
+                    log.warning("Scheduled post %s not published: %s", execution_id, exc)

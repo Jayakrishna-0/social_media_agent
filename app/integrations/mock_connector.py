@@ -60,17 +60,17 @@ class _MockBase(GroupCapableConnector):
     def _is_connected(self) -> bool:
         """Connected unless switched off globally (behaviour) or disconnected by this user."""
         user = current_user_or_none()
-        return self.behaviour.connected and (user is None or user.user_id not in self.disconnected_users)
+        return self.behaviour.connected and (user is None or user.composio_user_id not in self.disconnected_users)
 
     async def connect(self, callback_url: Optional[str] = None) -> Optional[str]:
-        self.disconnected_users.discard(current_user().user_id)
+        self.disconnected_users.discard(current_user().composio_user_id)
         self.behaviour.connected = True
         self.behaviour.authenticated = True
         return None  # nothing to approve in test mode
 
     async def disconnect(self) -> int:
         was_connected = self._is_connected()
-        self.disconnected_users.add(current_user().user_id)
+        self.disconnected_users.add(current_user().composio_user_id)
         return int(was_connected)
 
     async def check_status(self) -> ConnectorStatus:

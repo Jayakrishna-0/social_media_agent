@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
@@ -156,11 +155,7 @@ async def create_post(
     async def start_schedule(record: ExecutionRecord) -> Optional[ScheduleView]:
         if record.status == ExecutionStatus.AWAITING_APPROVAL:
             # Start the schedule only after the user approves (and we publish) this first post.
-            pending = {
-                "config": config.model_dump(mode="json"),
-                "start_at": window[0].isoformat(),
-                "end_at": window[1].isoformat() if window[1] else None,
-            }
+            pending = container.schedules.pending(config, window)
 
             def remember(r: ExecutionRecord) -> None:
                 r.pending_schedule = pending
@@ -200,18 +195,8 @@ async def approve_post(execution_id: str, container: AppContainer = Depends(get_
     body = ExecutionResponse.from_record(record).model_dump(mode="json")
     body["schedule"] = None
     if record.pending_schedule:
-        pending = record.pending_schedule
-
-        def clear(r: ExecutionRecord) -> None:
-            r.pending_schedule = None
-
-        await container.history.update(execution_id, clear)
-        if record.status in (ExecutionStatus.COMPLETED, ExecutionStatus.PARTIALLY_COMPLETED):
-            window = (
-                datetime.fromisoformat(pending["start_at"]),
-                datetime.fromisoformat(pending["end_at"]) if pending.get("end_at") else None,
-            )
-            view = await container.schedules.create(execution_id, ScheduleConfigInput.model_validate(pending["config"]), window)
+        view = await container.schedules.start_pending(record)
+        if view is not None:
             body["schedule"] = view.model_dump(mode="json")
             body["next_action"] = None
         else:
@@ -435,7 +420,7 @@ async def replace_post_image(
 
 class VideoRequest(BaseModel):
     aspect: Literal["16x9", "9x16", "1x1"] = "16x9"
-    max_seconds: int = Field(default=30, ge=10, le=60)
+    max_seconds: int = Field(default=5, ge=5, le=60)
     voice: Optional[VideoVoice] = None  # None = the server default; "none" = no voice-over
     style: Optional[VideoStyle] = None  # None = the server default (VIDEO_STYLE)
     sfx: Optional[bool] = None  # sound effects; None = the server default (VIDEO_SFX)

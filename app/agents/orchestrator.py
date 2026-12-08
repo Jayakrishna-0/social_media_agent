@@ -31,7 +31,9 @@ from app.agents.web_search_agent import ResearchInput, WebSearchAgent
 from app.integrations.whatsapp_group_manager import WhatsAppGroupManager
 from app.schemas.input_schema import ImageMode, InputType, Platform
 from app.schemas.post_schema import (
+    CaptionSet,
     FeedState,
+    ImageResult,
     ExecutionRecord,
     ExecutionStatus,
     ExecutionType,
@@ -69,6 +71,7 @@ from app.utils.aspects import UnknownImageFormatError, normalize_formats, normal
 from app.utils.file_handler import UnsafePathError, safe_join
 from app.utils.logger import execution_id_var, get_logger
 from app.tools.website_tools import WebsiteContent, fetch_website, find_url, locate_website
+from app.tools.formatter_tools import PLATFORM_RULES, twitter_length
 from app.utils.retry_handler import PermanentError, retry_async
 from app.utils.token_usage import Usage, UsageTracker, usage_tracker_var
 
@@ -1176,6 +1179,136 @@ class OrchestratorAgent(SocialAgent):
             usage_tracker_var.reset(usage_token)
             execution_id_var.reset(token)
         return record
+
+    # ------------------------------------------------- editing a draft before it goes out
+    async def _draft(self, execution_id: str) -> ExecutionRecord:
+        record = await self.history.require(execution_id)
+        if record.status != ExecutionStatus.AWAITING_APPROVAL or record.pending_payloads is None:
+            raise ApprovalError(f"This post is {record.status.value.lower().replace('_', ' ')}; only drafts can be changed")
+        return record
+
+    async def _save_draft(self, execution_id: str, apply) -> ExecutionRecord:
+        def guarded(r: ExecutionRecord) -> None:
+            if r.status != ExecutionStatus.AWAITING_APPROVAL or r.pending_payloads is None:
+                raise ApprovalError("This post was published or discarded meanwhile")
+            apply(r)
+
+        return await self.history.update(execution_id, guarded)
+
+    @staticmethod
+    def _media(record: ExecutionRecord) -> tuple[Optional[ImageResult], Optional[VideoResult]]:
+        image = (ImageResult(status=record.image_status or ImageStatus.GENERATED, path=record.image_path,
+                             concept=record.image_concept) if record.image_path else None)
+        video = VideoResult(status=VideoStatus.GENERATED, path=record.video_path) if record.video_path else None
+        return image, video
+
+    @staticmethod
+    def _captions(record: ExecutionRecord) -> CaptionSet:
+        return CaptionSet(linkedin_caption=record.caption or record.generated_content or "",
+                          whatsapp_message=record.whatsapp_message or record.generated_content or "",
+                          instagram_caption=record.instagram_caption or "", twitter_text=record.twitter_text or "",
+                          hashtags=list(record.hashtags))
+
+    async def _format(self, record: ExecutionRecord, captions: CaptionSet, image, video) -> FormattedPayloads:
+        return await self.post_formatter.run(FormatInput(
+            captions=captions, image=image, video=video, platforms=list(record.platforms),
+            whatsapp_group_ids=list(record.whatsapp_group_ids), preferences=record.preferences,
+        ))
+
+    async def regenerate_text(self, execution_id: str, suggestion: Optional[str] = None) -> ExecutionRecord:
+        """Rewrite a draft's text (with the user's suggestion), keeping its topic, angle, research and media."""
+        record = await self._draft(execution_id)
+        brand = await self._brand()
+        ask = (suggestion or "").strip() or "Write a fresh version with a different hook and wording."
+        draft = await self.content_writer.run(WriterInput(
+            original_topic=record.original_topic or "",
+            angle=record.content_angle or record.original_topic or "",
+            input_type=record.input_type,
+            research=ResearchResult(findings=record.research_sources),
+            preferences=record.preferences,
+            platforms=list(record.platforms),
+            feedback=f"Rewrite this post. The user asks: {ask}\nCurrent version:\n{record.generated_content or ''}",
+            brand=brand_brief(brand) if brand else None,
+        ))
+        link = brand.website_url if brand and brand.website_url and record.execution_type == ExecutionType.AGENT else None
+        captions = await self.caption_generator.run(CaptionInput(
+            original_topic=record.original_topic or "", angle=record.content_angle or "", content=draft.body,
+            platforms=list(record.platforms), preferences=record.preferences,
+            link=record.website_url or link, brand_voice=brand.voice if brand and brand.voice else None,
+        ))
+        image, video = self._media(record)
+        payloads = await self._format(record, captions, image, video)
+
+        def apply(r: ExecutionRecord) -> None:
+            r.generated_content, r.content_headline, r.content_fingerprint = draft.body, draft.headline, fingerprint(draft.body)
+            r.caption, r.whatsapp_message = captions.linkedin_caption, captions.whatsapp_message
+            r.instagram_caption, r.twitter_text = captions.instagram_caption or None, captions.twitter_text or None
+            r.hashtags = captions.hashtags
+            r.pending_payloads = payloads
+
+        log.info("Draft %s: text regenerated%s", execution_id, " with a suggestion" if suggestion else "")
+        return await self._save_draft(execution_id, apply)
+
+    async def regenerate_draft_image(self, execution_id: str, suggestion: Optional[str] = None) -> ExecutionRecord:
+        """Make a new image for a draft (with the user's suggestion). The draft's text, edits included, stays."""
+        record = await self._draft(execution_id)
+        brand = await self._brand()
+        prefs = record.preferences
+        image = await self.image_generator.run(ImageInput(
+            original_topic=record.original_topic or "",
+            angle=record.content_angle or record.original_topic or "",
+            content=record.generated_content or "",
+            image_mode=ImageMode.GENERATE,
+            image_style=prefs.image_style,
+            user_request="\n".join(p for p in (suggestion, record.original_topic) if p) or None,
+            headline=record.content_headline,
+            promotional=prefs.post_style == "promotional",
+            offer=prefs.offer,
+            brand_name=brand.name if brand else record.website_title,
+            brand_color=brand.theme_color if brand else None,
+            logo_urls=brand.logo_urls if brand else [],
+        ))
+        if image.status != ImageStatus.GENERATED or not image.path:
+            raise ApprovalError(image.error or "The image could not be made; try again")
+        _, video = self._media(record)
+        fresh = await self._format(record, self._captions(record), image, video)  # per-platform media (e.g. JPEG for Instagram)
+
+        def apply(r: ExecutionRecord) -> None:
+            r.image_path, r.image_concept, r.image_status = image.path, image.concept, image.status
+            r.warnings.extend(image.warnings)
+            for name in ("linkedin", "whatsapp", "instagram", "twitter"):
+                old, new = getattr(r.pending_payloads, name), getattr(fresh, name)
+                if old is not None and new is not None:
+                    old.image_path = new.image_path  # keep the (possibly edited) text, swap the picture
+                elif old is None and new is not None and name in r.pending_payloads.rejected:
+                    setattr(r.pending_payloads, name, new)  # e.g. Instagram, which needed an image
+                    r.pending_payloads.rejected.pop(name, None)
+
+        log.info("Draft %s: image regenerated%s", execution_id, " with a suggestion" if suggestion else "")
+        return await self._save_draft(execution_id, apply)
+
+    async def edit_draft_text(self, execution_id: str, platform: Platform, text: str) -> ExecutionRecord:
+        """Replace what will be posted on one platform with the user's own words."""
+        record = await self._draft(execution_id)
+        payload = getattr(record.pending_payloads, platform.value, None)
+        if payload is None:
+            raise ApprovalError(f"This post does not go to {platform.value}")
+        text = text.strip()
+        if not text:
+            raise ApprovalError("The text can't be empty")
+        rules = PLATFORM_RULES[platform]
+        has_media = bool(getattr(payload, "image_path", None) or getattr(payload, "video_path", None))
+        limit = rules.max_caption_chars if has_media else rules.max_text_chars
+        length = len(text)
+        if platform == Platform.TWITTER:
+            limit, length = self.settings.twitter_max_chars, twitter_length(text)
+        if length > limit:
+            raise ApprovalError(f"Too long for {platform.value}: {length} characters, the limit is {limit}")
+
+        def apply(r: ExecutionRecord) -> None:
+            getattr(r.pending_payloads, platform.value).text = text
+
+        return await self._save_draft(execution_id, apply)
 
     async def discard(self, execution_id: str) -> ExecutionRecord:
         """The user rejected the post: nothing is published."""

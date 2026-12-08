@@ -52,7 +52,7 @@ class InstagramConnector(BaseConnector):
         self.client = client
         self._capabilities: Optional[ConnectorCapabilities] = None
         # Each user's Instagram account id; the INSTAGRAM_USER_ID pin applies to the owner only.
-        self._ig_user_ids: PerUser[str] = PerUser(lambda u: settings.instagram_user_id if u.is_owner else None)
+        self._ig_user_ids: PerUser[str] = PerUser(lambda u: settings.instagram_user_id if u.uses_env_pins else None)
         self._account = AccountResolver(client, TOOLKIT, settings.instagram_connected_account_id)
         self._lock = asyncio.Lock()
 

@@ -61,7 +61,7 @@ class LinkedInConnector(BaseConnector):
         self.client = client
         self._capabilities: Optional[ConnectorCapabilities] = None
         # Each user's LinkedIn author; the LINKEDIN_AUTHOR_URN pin applies to the owner only.
-        self._author_urns: PerUser[str] = PerUser(lambda u: settings.linkedin_author_urn if u.is_owner else None)
+        self._author_urns: PerUser[str] = PerUser(lambda u: settings.linkedin_author_urn if u.uses_env_pins else None)
         self._account = AccountResolver(client, TOOLKIT, settings.linkedin_connected_account_id)
         self._lock = asyncio.Lock()
 

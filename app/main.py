@@ -8,6 +8,7 @@ Production: SCHEDULER_ENABLED=false for the API workers, plus one `python -m app
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
 
@@ -20,7 +21,7 @@ from app.agents.orchestrator import ApprovalError
 from app.api import agent, auth, brand, connectors, health, media, posts, schedules, topics, whatsapp
 from app.auth.context import NoUserContextError
 from app.config import Settings, get_settings
-from app.dependencies import CSRF_HEADER, HTTP_422, AppContainer, build_container, get_current_user
+from app.dependencies import BRAND_HEADER, CSRF_HEADER, HTTP_422, AppContainer, build_container, get_current_user
 from app.integrations.base_connector import UnsupportedOperationError
 from app.integrations.whatsapp_group_manager import UnknownGroupError
 from app.scheduler.schedule_manager import ScheduleNotFoundError, ScheduleValidationError
@@ -116,7 +117,7 @@ def create_app(settings: Optional[Settings] = None, container: Optional[AppConta
             CORSMiddleware,
             allow_origins=settings.cors_origins,
             allow_methods=["GET", "POST", "PUT", "DELETE"],
-            allow_headers=["X-API-Key", "Content-Type", CSRF_HEADER],
+            allow_headers=["X-API-Key", "Content-Type", CSRF_HEADER, BRAND_HEADER],
             allow_credentials=True,
         )
     register_exception_handlers(app)
@@ -125,11 +126,12 @@ def create_app(settings: Optional[Settings] = None, container: Optional[AppConta
     app.include_router(auth.router)
     for module in (posts, schedules, topics, whatsapp, connectors, media, brand, agent):
         app.include_router(module.router, dependencies=secured)
-    mount_web_ui(app)
+    mount_ui(app)
     return app
 
 
-WEB_DIR = Path(__file__).resolve().parent / "web"
+# The front end is the React app in frontend/ (`npm run build` makes frontend/dist, which FastAPI serves).
+UI_DIR = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 # The UI only loads its own files; images are shown from blob: URLs fetched with the API key.
 _UI_HEADERS = {
     "Content-Security-Policy": (
@@ -154,16 +156,18 @@ class _NoCacheStaticFiles(StaticFiles):
         return response
 
 
-def mount_web_ui(app: FastAPI) -> None:
-    """Serve the single-page web UI at / (static files; the API key is entered in the browser)."""
-    if not (WEB_DIR / "index.html").is_file():
+def mount_ui(app: FastAPI) -> None:
+    """Serve the React single-page app at / (built files; the login cookie or API key is used by the browser)."""
+    index = UI_DIR / "index.html"
+    if not index.is_file():
         return
 
     @app.get("/", include_in_schema=False)
     async def web_ui() -> FileResponse:
-        return FileResponse(WEB_DIR / "index.html", headers=_UI_HEADERS)
+        return FileResponse(index, headers=_UI_HEADERS)
 
-    app.mount("/static", _NoCacheStaticFiles(directory=WEB_DIR), name="static")
+    # mounted last, so every /api route and /docs keep priority; serves /assets/..., /fonts, /theme-init.js
+    app.mount("/", _NoCacheStaticFiles(directory=UI_DIR), name="ui")
 
 
 def __getattr__(name: str):

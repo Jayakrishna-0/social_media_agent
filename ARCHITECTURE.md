@@ -11,7 +11,7 @@ This document explains how the code is organised, how one post moves through the
 ## 1. Layers at a glance
 
 ```
-                 Browser (app/web)            Swagger / HTTP clients
+                 Browser (frontend/)            Swagger / HTTP clients
                         │                              │
                         ▼                              ▼
 ┌──────────────────────────────────────────────────────────────────┐
@@ -240,7 +240,7 @@ There are no fixed reference layouts. `PLANNER_RULES` are a structured creative 
 
 ## 8. Web UI
 
-`app/web` is a static, single-page app served at `/`. It has no build step and no external scripts.
+`frontend/` is a React (Vite) single-page app; `npm run build` makes `frontend/dist`, which FastAPI serves at `/`. It loads no external scripts.
 
 - **Pages:** Create, Posts, Schedules, Connections.
 - **Data:** it calls the same `/api/*` endpoints as Swagger, sending the API key the user enters.
