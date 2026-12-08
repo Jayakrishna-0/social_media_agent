@@ -30,6 +30,17 @@ renderer/node_modules/
 data/*.json
 data/.session_secret
 
-# Private runtime data (recreated empty on start)
-data/*.json
-data/.session_secret
+# Front end (React + Vite in frontend/): installed packages and the build output are generated, not committed.
+# Rebuild with: cd frontend && npm install && npm run build
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/*.local
+npm-debug.log*
+yarn-error.log*
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
