@@ -138,7 +138,7 @@ export default function Feed() {
         <p>Pick a brand and what to make. Edit each draft, ask for changes, approve it, then schedule it or post it.</p>
       </div>
 
-      <form className="card gen-panel" id="gen-form" noValidate hidden={noBrands} onSubmit={generate}>
+            <form className="card gen-panel" id="gen-form" noValidate hidden={noBrands} onSubmit={generate}>
         <div className="gen-grid">
           <label className="field"><span>Brand</span>
             <select id="gen-brand" value={brandId || ""} onChange={(e) => switchBrand(e.target.value)}>
@@ -198,7 +198,7 @@ export default function Feed() {
         {noBrands || items === null ? null
           : loadError ? <EmptyState title="Could not load your feed" text={loadError} />
           : items.length ? items.map((i) => (
-            <DraftCard key={`${i.execution_id}:${i.status}:${revs[i.execution_id] || 0}`} record={i} onReplace={replaceItem} onLeave={removeItem} />
+            <DraftCard channels={platforms} key={`${i.execution_id}:${i.status}:${revs[i.execution_id] || 0}`} record={i} onReplace={replaceItem} onLeave={removeItem} />
           ))
           : <EmptyState title={`No drafts for @${currentName || "this brand"}`} text="Choose what to make above and press “Make posts”." />}
       </div>

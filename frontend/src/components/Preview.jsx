@@ -19,14 +19,14 @@ const frameRatio = (text) => { const [a, b] = String(text).split("/").map(Number
 const channelName = (platform) => PLATFORMS[platform].label.replace(" (Twitter)", "");
 
 /** One platform's post as it will look: the picture/video in that platform's format, and the text. */
-function PreviewSlide({ platform, frame, media, placeholder, text, textNode, note }) {
+function PreviewSlide({ platform, frame, media, placeholder, text, textNode, note, textFirst = false }) {
   const style = { aspectRatio: frame, "--pv-ratio": String(frameRatio(frame)) };  // the frame never grows taller than the panel allows
   const head = <div className="pv-head" key="head"><PlatformBadge platform={platform} /><strong>{channelName(platform)}</strong></div>;
   const body = textNode || <div className="pv-text" key="body">{text || ""}</div>;
   const mediaBox = <div className="pv-media" style={style} key="media">{media || <span className="pv-placeholder">{placeholder || "No image"}</span>}</div>;
   const extra = note ? <p className="pv-note" key="note">{note}</p> : null;
   // each network puts the picture and the words in its own order
-  const parts = platform === "instagram" || platform === "whatsapp" ? [head, mediaBox, body, extra] : [head, body, mediaBox, extra];
+  const parts = !textFirst && (platform === "instagram" || platform === "whatsapp") ? [head, mediaBox, body, extra] : [head, body, mediaBox, extra];
   return <div className={`pv-card pv-${platform}`}>{parts}</div>;
 }
 
@@ -534,6 +534,49 @@ export function DraftPreview({ platforms, formats, text, upload, imageKind, vide
   return (
     <div className="pv pv-draft">
       <PreviewShell platforms={platforms} active={active} onSelect={(p) => { setOwn(p); onActive?.(p); }}>{slide}</PreviewShell>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------- a feed draft */
+/** One feed draft as it will post: each channel with a draft in its own format, with that channel's picture or video and live text. */
+export function ChannelPreview({ record, platforms, texts, rejected = {}, fallback = null, active, onActive }) {
+  useImageFormats();
+  if (!platforms.length) return null;
+  const shown = platforms.includes(active) ? active : platforms[0];
+  const payloads = record.pending_payloads || {};
+  const formats = record.preferences?.image_formats || {};
+  const slide = (platform) => {
+    const payload = payloads[platform] || {};
+    const format = formatOf(platform, formats);
+    let frame = `${format.width} / ${format.height}`;
+    let media = null;
+    // a channel this draft was not made for previews the draft's own text and picture
+    const own = Boolean(payload.text);
+    const base = payloads[fallback] || {};
+    const video = payload.video_path || record.video_path || (!own && base.video_path);
+    const image = payload.image_path || record.image_path || (!own && base.image_path);
+    if (video) {
+      frame = VIDEO_ASPECT_FOR[record.preferences?.video_aspect] || "16 / 9";
+      media = <PreviewVideo path={video} />;
+    } else if (image) {
+      media = <MediaImage className="pv-img" path={image} alt={payload.image_alt_text || "Post image"} />;
+    }
+    const notes = [];
+    if (platform === "whatsapp") {
+      const n = (payload.group_ids || []).length;
+      if (n) notes.push(`Goes to ${n} WhatsApp group${n === 1 ? "" : "s"}.`);
+    }
+    if (!own) notes.push(rejected[platform] ? `Not made for this channel: ${rejected[platform]}.` : "Preview only: press Make posts to create it for this channel.");
+    return (
+      <PreviewSlide platform={platform} frame={frame} media={media} textFirst
+        text={texts?.[fallback] ?? base.text ?? payload.text ?? ""}
+        placeholder="Text-only post" note={notes.join(" ")} />
+    );
+  };
+  return (
+    <div className="pv pv-draft">
+      <PreviewShell platforms={platforms} active={shown} onSelect={(p) => onActive?.(p)}>{slide}</PreviewShell>
     </div>
   );
 }

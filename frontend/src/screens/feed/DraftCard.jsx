@@ -1,7 +1,8 @@
 import { useEffect, useReducer, useRef, useState } from "react";
-import { api, mediaUrl } from "../../api.js";
+import { api } from "../../api.js";
 import { useToast } from "../../components/Toast.jsx";
-import { MediaImage } from "../../components/Badges.jsx";
+import { ChannelPreview } from "../../components/Preview.jsx";
+import { PREVIEW_ORDER } from "../../lib/imageFormats.js";
 import { PLATFORMS, PlatformBadge } from "../../components/Logos.jsx";
 import { useSession } from "../../session.jsx";
 import { RECURRENCES, pillarOf, toIstInput, whenLabel } from "../../lib/format.js";
@@ -12,31 +13,24 @@ const WHEN_MODES = [["once", "Post once"], ["repeat", "Repeat on a schedule"]];
 
 const Spin = () => <span className="spinner" aria-hidden="true" />;
 
-function DraftVideo({ path }) {
-  const [src, setSrc] = useState("");
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    let alive = true;
-    mediaUrl(path).then((url) => { if (!alive) return; if (url) setSrc(url); else setFailed(true); });
-    return () => { alive = false; };
-  }, [path]);
-  if (failed) return <p className="muted">Video could not be loaded.</p>;
-  return <video controls playsInline src={src || undefined} />;
-}
-
 /* One draft in the feed. `onReplace(fresh)` swaps in a regenerated record, `onLeave(id)` removes the card. */
-export default function DraftCard({ record: r, onReplace, onLeave }) {
+export default function DraftCard({ record: r, channels = [], onReplace, onLeave }) {
   const { brandOf, refreshStatus } = useSession();
   const toast = useToast();
   const brand = brandOf(r);
   const id = encodeURIComponent(r.execution_id);
   const payloads = r.pending_payloads || {};
-  const platforms = Object.keys(PLATFORMS).filter((p) => payloads[p]?.text);
+  const rejectedMap = payloads.rejected || {};
+  const made = (p) => Boolean(payloads[p]?.text);
+  const platforms = PREVIEW_ORDER.filter((p) => made(p)); // channels this draft was made for (their texts can be edited)
+  // the preview follows the "Post to" choice above; with nothing chosen it shows the draft's own channels
+  const shown = channels.length ? PREVIEW_ORDER.filter((p) => channels.includes(p)) : platforms;
 
-  const textsRef = useRef(Object.fromEntries(platforms.map((p) => [p, payloads[p].text])));
+  const textsRef = useRef(Object.fromEntries(platforms.filter((p) => payloads[p]?.text).map((p) => [p, payloads[p].text])));
   const savedRef = useRef({ ...textsRef.current });
   const [, redraw] = useReducer((x) => x + 1, 0);
-  const [active, setActive] = useState(platforms[0] || null);
+  const [activeRaw, setActive] = useState(null);
+  const active = shown.includes(activeRaw) ? activeRaw : shown[0] || null;
   const [suggestion, setSuggestion] = useState("");
   const [working, setWorking] = useState(null); // "text" | "image" | "schedule" | "post" | "skip" | "gone"
   const [error, setError] = useState("");
@@ -71,12 +65,13 @@ export default function DraftCard({ record: r, onReplace, onLeave }) {
   const saved = savedRef.current;
   const busy = working !== null;
   const limitFor = (p) => TEXT_LIMITS[p][payloads[p]?.image_path || payloads[p]?.video_path ? 1 : 0];
-  const value = active ? texts[active] : "";
-  const max = active ? limitFor(active) : 0;
+  const main = platforms[0] || null; // one description for every channel: the first channel's text
+  const value = main ? texts[main] ?? "" : "";
+  const max = main ? limitFor(main) : 0;
 
   const saveEdits = async () => {
     for (const p of platforms) {
-      if (texts[p] === saved[p]) continue;
+      if (!made(p) || texts[p] === saved[p]) continue;
       await api(`/api/agent/feed/${id}/text`, { method: "PUT", json: { platform: p, text: texts[p] } });
       saved[p] = texts[p];
     }
@@ -148,25 +143,16 @@ export default function DraftCard({ record: r, onReplace, onLeave }) {
     <div className={`card draft${busy ? " busy" : ""}${leaving ? " leaving" : ""}`} data-id={r.execution_id}>
       {head}
       <div className="draft-media-col">
-        <div className="draft-media">
-          {r.video_path ? <DraftVideo path={r.video_path} /> : null}
-          {r.image_path ? <MediaImage path={r.image_path} alt="Post image" /> : null}
-          {!r.video_path && !r.image_path ? <div className="no-media">Text-only post. “Regenerate image” adds a picture.</div> : null}
-        </div>
+        <ChannelPreview record={r} platforms={shown} fallback={platforms[0]} texts={texts} rejected={rejectedMap} active={active} onActive={setActive} />
       </div>
       <div className="draft-text">
         <p className="section-title">Text</p>
         {r.content_headline ? <h3>{r.content_headline}</h3> : null}
-        <div className="preview-tabs" role="tablist">
-          {platforms.map((p) => (
-            <button key={p} type="button" role="tab" data-p={p} aria-selected={String(p === active)} onClick={() => setActive(p)}>{PLATFORMS[p].label}</button>
-          ))}
-        </div>
-        <textarea aria-label="Post text" value={value}
-          onChange={(e) => { texts[active] = e.target.value; redraw(); }}
+        <textarea aria-label="Post text" value={value} disabled={!main}
+                    onChange={(e) => { texts[main] = e.target.value; redraw(); }}
           onBlur={() => { saveEdits().catch((err) => setError(err.message)); }} />
-        <div className={`draft-count${active && value.length > max ? " over" : ""}`}>
-          {active ? <><span>{saved[active] !== value ? "Unsaved changes" : "Saved"}</span><span>{`${value.length} / ${max}`}</span></> : null}
+        <div className={`draft-count${main && value.length > max ? " over" : ""}`}>
+          {main ? <><span>{saved[main] !== value ? "Unsaved changes" : "Saved"}</span><span>{`${value.length} / ${max}`}</span></> : null}
         </div>
         {skipped.length ? (
           <p className="hint">{`Won’t be posted: ${skipped.map(([p, why]) => `${PLATFORMS[p]?.label || p} (${why})`).join("; ")}`}</p>

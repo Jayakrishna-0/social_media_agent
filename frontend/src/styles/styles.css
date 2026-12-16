@@ -1953,3 +1953,30 @@ html[data-theme="dark"] .dash-fix { color: #f87171; }
 .nav-text small { overflow-wrap: anywhere; }
 @media (max-height: 520px) { .nav { overflow-y: auto; } }
 @media (max-width: 900px) { .nav { overflow-x: auto; overflow-y: hidden; } }
+
+/* a draft: the channel preview sits in the left column */
+.draft-media-col { min-width: 0; }
+.draft-media-col .pv-draft { margin: 0; }
+
+/* Feed draft card: preview (image + description) and the editor are two equal columns */
+.draft { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: stretch; }
+@media (max-width: 860px) { .draft { grid-template-columns: 1fr; } }
+.draft-media-col .pv-tabs { padding: 6px 0; overflow: visible; justify-content: center; flex-wrap: wrap; }
+.draft-media-col .pv-shell { gap: 12px; }
+.draft-media-col .pv-card { padding: 16px; gap: 12px; }
+.draft-media-col .pv-text { max-height: none; overflow: visible; font-size: 14px; }
+.draft-media-col .pv-media { width: 100%; max-width: 100%; margin-inline: 0; }
+.draft-media-col .pv-stage { padding-inline: 44px; }
+.draft-text { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.draft-text textarea { width: 100%; box-sizing: border-box; min-height: 220px; flex: 1; }
+.draft-text .suggest { width: 100%; box-sizing: border-box; }
+
+/* Feed draft card: "When?" and the publish buttons line up like the two columns above */
+.draft-when .segmented { max-width: none; display: grid; grid-template-columns: 1fr 1fr; }
+.draft-when .segmented button { min-width: 0; }
+.draft-when .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.publish-row { display: grid; grid-template-columns: 1fr 1fr auto; gap: 10px; align-items: stretch; }
+.publish-row .spacer { display: none; }
+.publish-row .btn { width: 100%; justify-content: center; }
+.publish-row .btn-sm { width: auto; padding-inline: 18px; }
+@media (max-width: 640px) { .draft-when .row-2, .publish-row { grid-template-columns: 1fr; } .publish-row .btn-sm { width: 100%; } }
