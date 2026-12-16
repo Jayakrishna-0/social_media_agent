@@ -277,6 +277,15 @@ class DestinationResult(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+class StepTiming(BaseModel):
+    """When one workflow step ran and how long it took (seconds measured with a monotonic clock)."""
+
+    started_at: datetime
+    finished_at: Optional[datetime] = None
+    seconds: Optional[float] = None
+    error: Optional[str] = None  # why the step failed, when it did
+
+
 class TokenUsage(BaseModel):
     input_tokens: int = 0
     output_tokens: int = 0
@@ -368,6 +377,7 @@ class ExecutionRecord(BaseModel):
     finished_at: Optional[datetime] = None
     updated_at: datetime = Field(default_factory=utcnow)
     steps: dict[str, StepStatus] = Field(default_factory=lambda: {s: StepStatus.PENDING for s in WORKFLOW_STEPS})
+    step_timings: dict[str, StepTiming] = Field(default_factory=dict)  # step -> when it ran and for how long
     destination_results: list[DestinationResult] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)

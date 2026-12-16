@@ -46,6 +46,7 @@ from app.scheduler.schedule_manager import ScheduleManager
 from app.scheduler.scheduler import SchedulerService
 from app.schemas.input_schema import Platform
 from app.schemas.post_schema import ExecutionRecord, WorkflowTrigger
+from app.storage.base_storage import BaseStorage
 from app.storage.brand_store import BrandStore
 from app.storage.history_manager import HistoryManager, TopicStore
 from app.storage.json_storage import JsonStorage
@@ -64,7 +65,7 @@ HTTP_422 = 422  # Unprocessable Content (Starlette renamed the constant; the cod
 @dataclass
 class AppContainer:
     settings: Settings
-    storage: JsonStorage
+    storage: BaseStorage
     history: HistoryManager
     topics: TopicStore
     composio: ComposioClient
@@ -82,18 +83,62 @@ class AppContainer:
     brand_analyzer: BrandAnalyzerAgent
     posting_agent: Optional[PostingAgent] = None
     model: Any = None
+    semantic: Any = None  # app/embeddings/semantic.SemanticIndex (PostgreSQL only)
+    log_handler: Any = None  # app_logs writer (PostgreSQL only)
     background_tasks: set[asyncio.Task] = field(default_factory=set)
 
     async def startup(self, start_scheduler: bool) -> None:
         await self.storage.initialize()
+        pool = getattr(self.storage, "pool", None)
+        if pool is not None and self.log_handler is None:
+            from app.utils.logger import attach_database_logging
+
+            self.log_handler = attach_database_logging(pool)  # warnings and errors -> app_logs
         await self.users.ensure_owner()
         await self.history.mark_interrupted()
+        if self.settings.uses_database:
+            await self.clean_work_files()  # leftovers of runs cut off by the last shutdown
+        if self.semantic is not None and self.semantic.enabled:
+            # load the embedding model now, in the background: otherwise the first post after a start
+            # waits for it (15 s to 2 min: PyTorch + the model) in its angle step
+            self.run_task(asyncio.to_thread(self.semantic.embedder.encode, ["warm up"]), "embedding-model-warmup")
         # Connected accounts are discovered from Composio on demand; nothing to load here.
         if start_scheduler and self.scheduler.start():
+            if self.settings.uses_database:
+                self.scheduler.add_interval_job("system_work_files_cleanup", self.clean_work_files, 3600, "work files cleanup")
+                await self.apply_retention()  # once now (catches up after downtime), then daily
+                self.scheduler.add_interval_job("system_media_retention", self.apply_retention, 86_400, "media retention")
             await self.schedules.reconcile()  # restore saved schedules after restart
             self.scheduler.add_reconcile_job(self.schedules.reconcile)
             if self.posting_agent is not None:  # make tomorrow's posts each evening; publish kept posts on time
                 self.scheduler.add_interval_job("system_posting_agent", self.posting_agent.tick, 60, "posting agent")
+            if self.semantic is not None:  # embed anything the after-save refresh missed
+                self.scheduler.add_interval_job("system_embedding_backfill", self.semantic.backfill, 300, "embedding backfill")
+
+    async def clean_work_files(self) -> None:
+        """Delete video work folders and media copies (outside the project) unused for a day."""
+        from app.storage.work_files import prune_work_files
+
+        try:
+            await asyncio.to_thread(prune_work_files, self.settings, self.settings.work_files_max_age_hours)
+        except Exception:
+            log.exception("Work files cleanup failed")
+
+    async def apply_retention(self) -> None:
+        """Expire media unused for MEDIA_RETENTION_DAYS (the post stays) and prune old app_logs."""
+        from app.storage.media_retention import expire_media, files_still_needed, prune_logs
+
+        pool = getattr(self.storage, "pool", None)
+        if pool is None:
+            return
+        try:
+            needed = await files_still_needed(self.storage)
+            s = self.settings
+            await asyncio.to_thread(expire_media, pool, s, needed,
+                                    [s.upload_dir, s.generated_images_dir, s.generated_videos_dir])
+            await asyncio.to_thread(prune_logs, pool, s.app_logs_retention_days)
+        except Exception:
+            log.exception("Media retention failed")
 
     async def shutdown(self) -> None:
         await self.scheduler.shutdown(wait=False)
@@ -101,6 +146,16 @@ class AppContainer:
             task.cancel()
         if self.background_tasks:
             await asyncio.gather(*self.background_tasks, return_exceptions=True)
+        if self.semantic is not None:
+            await self.semantic.close()  # let background embedding finish before the pool closes
+        if self.log_handler is not None:
+            from app.utils.logger import detach_database_logging
+
+            await asyncio.to_thread(detach_database_logging, self.log_handler)
+            self.log_handler = None
+        close = getattr(self.storage, "close", None)
+        if close is not None:
+            await close()
 
     def run_task(self, coro: Awaitable[Any], name: str) -> asyncio.Task:
         """Run any long job (e.g. a video) without blocking the request; cancelled on shutdown."""
@@ -152,6 +207,51 @@ def build_connectors(settings: Settings, composio: ComposioClient) -> dict[Platf
     }
 
 
+def build_storage(settings: Settings) -> BaseStorage:
+    """PostgreSQL when DATABASE_URL is set, else the JSON files in data/."""
+    url = settings.database_url.get_secret_value().strip() if settings.database_url else ""
+    if url:
+        from app.storage.postgres_storage import PostgresStorage
+
+        return PostgresStorage(url, pool_size=settings.database_pool_size)
+    return JsonStorage(settings.data_dir)
+
+
+def build_semantic(settings: Settings, storage: BaseStorage, embedder: Any = _UNSET):
+    """Meaning-based checks and search: PostgreSQL only (pgvector). None: word matching only."""
+    pool = getattr(storage, "pool", None)
+    if pool is None:
+        return None
+    from app.embeddings.embedder import build_embedder
+    from app.embeddings.semantic import SemanticIndex
+
+    if embedder is _UNSET:
+        token = settings.hf_token.get_secret_value().strip() if settings.hf_token else None
+        embedder = build_embedder(settings.embedding_model, settings.embeddings_enabled, token)
+    if embedder is None:
+        return None
+    return SemanticIndex(pool, embedder, angle_threshold=settings.embedding_angle_threshold,
+                         content_threshold=settings.embedding_content_threshold,
+                         idea_threshold=settings.embedding_idea_threshold)
+
+
+def configure_media(settings: Settings, storage: BaseStorage) -> None:
+    """Pick the media store. With PostgreSQL the files live in media_files and the media folders
+    become a cache outside the project (see app/storage/media_store.py)."""
+    from app.storage.media_store import LocalMediaStore, PostgresMediaStore, default_cache_dir, set_media_store
+
+    pool = getattr(storage, "pool", None)
+    if pool is None:
+        set_media_store(LocalMediaStore())
+        return
+    cache = settings.media_cache_dir or default_cache_dir()
+    settings.upload_dir = cache / "uploads"
+    settings.generated_images_dir = cache / "generated_images"
+    settings.generated_videos_dir = cache / "generated_videos"
+    settings.video_runs_dir = cache / "video_runs"
+    set_media_store(PostgresMediaStore(pool))
+
+
 def build_container(
     settings: Settings,
     *,
@@ -161,10 +261,13 @@ def build_container(
     image_provider: Optional[ImageProvider] = _UNSET,
     video_generator: Optional[VideoGeneratorAgent] = _UNSET,
     mailer: Optional[Mailer] = None,
+    embedder: Any = _UNSET,
 ) -> AppContainer:
+    storage = build_storage(settings)
+    configure_media(settings, storage)
     settings.ensure_directories()
-    storage = JsonStorage(settings.data_dir)
-    history = HistoryManager(storage)
+    semantic = build_semantic(settings, storage, embedder)
+    history = HistoryManager(storage, semantic)
     topics = TopicStore(storage)
     brands = BrandStore(storage)
     composio = ComposioClient(settings)
@@ -227,7 +330,9 @@ def build_container(
         brands=brands,
         brand_analyzer=BrandAnalyzerAgent(settings, **common),
         model=model,
+        semantic=semantic,
     )
+    orchestrator.semantic = semantic
     container.posting_agent = PostingAgent(
         orchestrator, history, brands, users, container.run_task,
         video_available=lambda: orchestrator.video_generator is not None and settings.video_enabled,

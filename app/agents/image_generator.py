@@ -24,7 +24,7 @@ from app.tools.image_providers import ImageProviderRegistry
 from app.tools.image_tools import ImageEditUnsupported, ImageProvider, store_generated_image
 from app.utils.image_models import ImageChoiceError
 from app.tools.website_tools import fetch_logo
-from app.utils.file_handler import UnsafePathError, resolve_project_path, safe_join, to_project_relative
+from app.utils.file_handler import UnsafePathError, media_key, resolve_media
 from app.utils.logger import get_logger
 from app.utils.aspects import native_size
 from app.utils.media_handler import CORNERS, InvalidImageError, add_logo, cover_to_size, ensure_size, inspect_image_bytes
@@ -334,7 +334,7 @@ class ImageGeneratorAgent(SocialAgent):
 
     def _reuse_upload(self, filename: str, sizes: Optional[dict[str, str]] = None) -> ImageResult:
         try:
-            path = safe_join(self.settings.upload_dir, filename)
+            path = resolve_media(f"uploads/{filename}", [self.settings.upload_dir])
             data = path.read_bytes()
             info = inspect_image_bytes(data, self.settings.max_upload_bytes)
         except (UnsafePathError, OSError, InvalidImageError) as exc:
@@ -342,7 +342,7 @@ class ImageGeneratorAgent(SocialAgent):
         return ImageResult(
             variants=self._crop_variants(data, sizes or {}),
             status=ImageStatus.UPLOADED_REUSED,
-            path=to_project_relative(path),
+            path=media_key(path),
             mime_type=info.mime_type,
             width=info.width,
             height=info.height,
@@ -358,7 +358,7 @@ class ImageGeneratorAgent(SocialAgent):
                 if size not in done:
                     width, height = (int(v) for v in size.lower().split("x"))
                     path, _ = store_generated_image(cover_to_size(data, width, height), self.settings.generated_images_dir)
-                    done[size] = to_project_relative(path)
+                    done[size] = media_key(path)
                 variants[platform] = done[size]
             except Exception as exc:  # the original is used for this platform
                 log.warning("Could not crop the uploaded image to %s: %s", size, exc)
@@ -415,7 +415,7 @@ class ImageGeneratorAgent(SocialAgent):
         primary = rendered[next(iter(rendered))]
         path, info, final_prompt, warnings = primary
         variants = {
-            platform: to_project_relative(rendered[size][0])
+            platform: media_key(rendered[size][0])
             for platform, size in data.sizes.items()
             if size in rendered
         }
@@ -423,7 +423,7 @@ class ImageGeneratorAgent(SocialAgent):
             status=ImageStatus.GENERATED,
             provider=provider.name,
             model=provider.model or None,
-            path=to_project_relative(path),
+            path=media_key(path),
             mime_type=info.mime_type,
             width=info.width,
             height=info.height,
@@ -546,10 +546,10 @@ class ImageGeneratorAgent(SocialAgent):
         cover_path, cover_info, cover_raw, _ = done[0]
         return ImageResult(
             status=ImageStatus.GENERATED, provider=provider.name, model=provider.model or None,
-            path=to_project_relative(cover_path), mime_type=cover_info.mime_type, width=cover_info.width, height=cover_info.height,
+            path=media_key(cover_path), mime_type=cover_info.mime_type, width=cover_info.width, height=cover_info.height,
             size_bytes=cover_info.size_bytes, prompt=plan.style, alt_text=plan.alt_text or None,
             concept=f"Carousel: {slides[0][0]}", warnings=warnings,
-            slides=[to_project_relative(r[0]) for r in done],
+            slides=[media_key(r[0]) for r in done],
             variants=self._crop_variants(cover_raw, data.sizes),
         )
 
@@ -584,13 +584,13 @@ class ImageGeneratorAgent(SocialAgent):
         from PIL import Image as PILImage
 
         base = [self.settings.generated_images_dir, self.settings.upload_dir]
-        with PILImage.open(resolve_project_path(slides[0], base)) as first:
+        with PILImage.open(resolve_media(slides[0], base)) as first:
             size = f"{first.width}x{first.height}"
         parts = await asyncio.gather(*(self.edit({size: p}, instruction, {"slide": size}, selection) for p in slides))
         failed = next((r for r in parts if r.status != ImageStatus.GENERATED), None)
         if failed is not None:
             return failed  # nothing is replaced when one slide could not be edited
-        cover = resolve_project_path(parts[0].path, base).read_bytes()
+        cover = resolve_media(parts[0].path, base).read_bytes()
         return parts[0].model_copy(update={
             "slides": [r.path for r in parts], "variants": self._crop_variants(cover, sizes),
             "concept": f"Edited carousel: {instruction.strip()[:100]}",
@@ -618,7 +618,7 @@ class ImageGeneratorAgent(SocialAgent):
 
         async def one(size: str, path: str):
             width, height = (int(v) for v in size.lower().split("x"))
-            source = resolve_project_path(path, [self.settings.generated_images_dir, self.settings.upload_dir]).read_bytes()
+            source = resolve_media(path, [self.settings.generated_images_dir, self.settings.upload_dir]).read_bytes()
             asked = native_size(width, height)
             raw = await retry_async(lambda: provider.edit_image(source, prompt, asked), self.policy, label="image edit")
             return size, store_generated_image(ensure_size(raw, width, height), self.settings.generated_images_dir)
@@ -635,13 +635,13 @@ class ImageGeneratorAgent(SocialAgent):
             status=ImageStatus.GENERATED,
             provider=provider.name,
             model=provider.model or None,
-            path=to_project_relative(path),
+            path=media_key(path),
             mime_type=info.mime_type,
             width=info.width,
             height=info.height,
             size_bytes=info.size_bytes,
             concept=f"Edited: {instruction.strip()[:120]}",
-            variants={platform: to_project_relative(done[size][0]) for platform, size in sizes.items() if size in done},
+            variants={platform: media_key(done[size][0]) for platform, size in sizes.items() if size in done},
         )
 
     async def _text_problems(self, raw: bytes, expected: list[str]) -> tuple[list[tuple[str, str]], list[str]]:

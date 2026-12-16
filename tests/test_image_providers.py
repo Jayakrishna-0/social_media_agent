@@ -383,13 +383,12 @@ def test_image_providers_endpoint_lists_models_ratios_and_edit_support(switching
 
 
 # ------------------------------------------------------------------ posts saved with the removed FLUX / Stability providers
-def _rewrite_history(settings, eid, change):
+def _rewrite_history(client, eid, change):
+    """Edit a stored post directly in storage (JSON or PostgreSQL), as an older app version left it."""
     from app.storage.base_storage import Collection
-    path = settings.data_dir / f"{Collection.HISTORY.value}.json"
-    doc = json.loads(path.read_text(encoding="utf-8"))
-    items = doc["items"] if isinstance(doc.get("items"), dict) else doc
-    change(items[eid])
-    path.write_text(json.dumps(doc), encoding="utf-8")
+
+    storage = client.app.state.container.storage
+    client.portal.call(storage.mutate, Collection.HISTORY, lambda items: change(items[eid]))
 
 
 @pytest.mark.parametrize("provider,model", [("bfl", "flux-2-pro"), ("stability", "stable-image-core")])
@@ -406,7 +405,7 @@ def test_a_post_saved_with_a_removed_provider_still_works_and_keeps_its_pictures
         for v in r["image_versions"]:
             v["provider"], v["model"] = provider, model
 
-    _rewrite_history(settings, eid, old)
+    _rewrite_history(client, eid, old)
     got = browser.get(f"/api/posts/{eid}")
     assert got.status_code == 200, got.text
     post = got.json()

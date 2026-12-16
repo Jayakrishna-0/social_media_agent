@@ -1,7 +1,8 @@
 """Step 2: sign up, log in, log out, sessions, CSRF and the API-key (owner) login."""
 from fastapi.testclient import TestClient
 
-from conftest import FakeMailer, CSRF, admin_headers, signup
+from conftest import FakeMailer, CSRF, admin_headers, signup, stored_text
+from app.storage.base_storage import Collection
 
 
 def test_requests_without_login_are_rejected(client):
@@ -44,7 +45,7 @@ def test_login_with_right_and_wrong_password(client):
 
 def test_password_is_hashed_and_composio_id_is_not_the_email(client, container):
     signup(client, "dave@example.com", "secret-pass-1")
-    raw = (container.settings.data_dir / "users.json").read_text(encoding="utf-8")
+    raw = stored_text(client, container, Collection.USERS)
     assert "secret-pass-1" not in raw
     assert "scrypt$" in raw
     user = client.portal.call(container.users.by_email, "dave@example.com")
