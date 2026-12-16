@@ -47,6 +47,7 @@ from app.schemas.post_schema import (
     ResearchResult,
     WORKFLOW_STEPS,
     StepStatus,
+    StepTiming,
     TokenUsage,
     TopicSelection,
     VideoResult,
@@ -59,7 +60,7 @@ from app.storage.brand_store import BrandStore
 from app.storage.history_manager import HistoryManager, TopicStore
 from app.tools.content_tools import previous_posts_digest
 from app.tools.history_tools import HistoryContext, load_history_context
-from app.utils.duplicate_checker import check_duplicate, fingerprint, normalize_topic_key
+from app.utils.duplicate_checker import DuplicateCheck, check_duplicate, fingerprint, normalize_topic_key
 from app.tools.formatter_tools import PLATFORM_RULES, compose, normalize_whitespace, twitter_length
 from app.integrations.base_connector import UnsupportedOperationError
 from app.tools.caption_tools import normalize_hashtags
@@ -68,7 +69,7 @@ from app.agents.idea_suggester import IdeaRequest, IdeaSuggesterAgent
 from app.schemas.idea_schema import ContentIdea
 from app.utils.image_models import ImageChoiceError, normalize_selection
 from app.utils.aspects import UnknownImageFormatError, normalize_formats, normalize_platform, sizes_for
-from app.utils.file_handler import UnsafePathError, safe_join
+from app.utils.file_handler import UnsafePathError, resolve_media
 from app.utils.logger import execution_id_var, get_logger
 from app.tools.website_tools import WebsiteContent, fetch_website, find_url, locate_website
 from app.tools.formatter_tools import PLATFORM_RULES, twitter_length
@@ -133,6 +134,8 @@ class OrchestratorAgent(SocialAgent):
         self.idea_suggester = idea_suggester
         self.brands = brands  # the user's saved brand profile is used in every post when present
         self.history = history
+        # Meaning-based checks (app/embeddings/semantic.py); None or switched off: word matching only
+        self.semantic = None
         self.topics = topics
         self.group_manager = group_manager
         self.topic_selector = topic_selector
@@ -253,25 +256,35 @@ class OrchestratorAgent(SocialAgent):
 
     @asynccontextmanager
     async def _step(self, record: ExecutionRecord, step: str) -> AsyncIterator[None]:
-        """Run one workflow step: status tracking, timing and per-step token accounting."""
-        tracker = usage_tracker_var.get()
-        before = tracker.snapshot() if tracker else Usage()
+        """Run one workflow step: status tracking, timing and per-step token accounting.
+
+        The step counts its tokens on its own tracker (which passes them on to the execution's), so two
+        steps running at the same time (image and captions) never count each other's calls.
+        """
+        parent = usage_tracker_var.get()
+        tracker = UsageTracker(parent=parent) if parent is not None else None
+        tracker_token = usage_tracker_var.set(tracker) if tracker is not None else None
         started = time.monotonic()
         record.steps[step] = StepStatus.RUNNING
+        record.step_timings[step] = StepTiming(started_at=utcnow())
         log.info(">> step %-16s started", step)
 
-        def finish(outcome: str) -> None:
-            delta = (tracker.snapshot() if tracker else Usage()).minus(before)
+        def finish(outcome: str, error: Optional[str] = None) -> None:
+            delta = tracker.snapshot() if tracker else Usage()
             record.token_usage[step] = _to_token_usage(delta)
-            log.info(
-                "<< step %-16s %-9s in %5.1fs | tokens %s", step, outcome, time.monotonic() - started, delta.describe()
-            )
+            seconds = time.monotonic() - started
+            timing = record.step_timings[step]
+            timing.finished_at, timing.seconds, timing.error = utcnow(), round(seconds, 2), error
+            log.info("<< step %-16s %-9s in %5.1fs | tokens %s", step, outcome, seconds, delta.describe())
 
         try:
             yield
-        except BaseException:
-            finish("FAILED")
+        except BaseException as exc:
+            finish("FAILED", f"{exc.__class__.__name__}: {exc}"[:500])
             raise
+        finally:
+            if tracker_token is not None:
+                usage_tracker_var.reset(tracker_token)
         if record.steps[step] == StepStatus.RUNNING:
             record.steps[step] = StepStatus.COMPLETED
         finish(record.steps[step].value)
@@ -281,7 +294,7 @@ class OrchestratorAgent(SocialAgent):
         if not filename:
             return None
         try:
-            path = safe_join(self.settings.upload_dir, filename)
+            path = resolve_media(f"uploads/{filename}", [self.settings.upload_dir])
         except UnsafePathError:
             return None
         return path if path.is_file() else None
@@ -292,7 +305,31 @@ class OrchestratorAgent(SocialAgent):
         page = await retry_async(lambda: fetch_website(url), self.policy, label="website fetch")
         record.website_url = page.url
         record.website_title = page.name
+        await self._remember_page(page)
         return page
+
+    async def _remember_page(self, page: WebsiteContent) -> None:
+        """Keep the page's text as passages, so the writer can be given the parts relevant to a post."""
+        if self.semantic is None or not self.semantic.enabled or not page.text:
+            return
+        try:
+            await self.semantic.store_page(page.url, page.text)
+        except Exception as exc:  # the full excerpt is used instead
+            log.warning("Could not store passages of %s: %s", page.url, exc)
+
+    async def _website_for_writer(self, page: Optional[WebsiteContent], topic: str, angle: str) -> Optional[str]:
+        """The page for the writer: its passages relevant to this angle when available, else its opening text."""
+        if page is None:
+            return None
+        if self.semantic is not None and self.semantic.enabled:
+            try:
+                passages = await self.semantic.relevant_passages(page.url, f"{topic}. {angle}", 2500)
+            except Exception as exc:
+                log.warning("Could not pick passages of %s: %s", page.url, exc)
+                passages = None
+            if passages:
+                return page.model_copy(update={"text": passages}).digest(2500)
+        return page.digest(2500)
 
     async def _analyse(self, record: ExecutionRecord, trigger: WorkflowTrigger) -> tuple[str, bool, Optional[WebsiteContent]]:
         req = trigger.request
@@ -376,6 +413,37 @@ class OrchestratorAgent(SocialAgent):
             record.retry_info["angle_reselection"] = record.retry_info.get("angle_reselection", 0) + 1
         raise AngleExhaustedError(f"Could not reserve a fresh angle for '{topic}'")
 
+    async def _write_captions(
+        self,
+        record: ExecutionRecord,
+        trigger: WorkflowTrigger,
+        topic: str,
+        angle: str,
+        page: Optional[WebsiteContent],
+        brand: Optional[BrandProfile],
+    ) -> CaptionSet:
+        """The captions step (runs while the image is made: it needs only the written post)."""
+        req = trigger.request
+        async with self._step(record, "captions"):
+            captions = await self.caption_generator.run(
+                CaptionInput(
+                    original_topic=topic,
+                    angle=angle,
+                    content=record.generated_content or "",
+                    platforms=req.platforms,
+                    preferences=req.preferences,
+                    link=page.url if page else self._brand_link(trigger, brand),
+                    brand_voice=brand.voice if brand and brand.voice else None,
+                )
+            )
+            record.caption = captions.linkedin_caption
+            record.whatsapp_message = captions.whatsapp_message
+            record.instagram_caption = captions.instagram_caption or None
+            record.twitter_text = captions.twitter_text or None
+            record.hashtags = captions.hashtags
+            record.content_description = captions.description or None
+        return captions
+
     async def _write_content(
         self,
         record: ExecutionRecord,
@@ -390,6 +458,7 @@ class OrchestratorAgent(SocialAgent):
         verbatim = req.input_type == InputType.SCRIPT and req.preferences.use_script_verbatim
         feedback: Optional[str] = None
         context: HistoryContext = await load_history_context(self.history, topic, self.settings.history_lookback, record.execution_id)
+        website = await self._website_for_writer(page, topic, angle)
         for attempt in range(self.settings.max_content_regenerations + 1):
             draft = await self.content_writer.run(
                 WriterInput(
@@ -397,7 +466,7 @@ class OrchestratorAgent(SocialAgent):
                     angle=angle,
                     input_type=req.input_type,
                     user_text=req.script or req.text,
-                    website=page.digest(2500) if page else None,
+                    website=website,
                     website_url=page.url if page else None,
                     research=research,
                     preferences=req.preferences,
@@ -408,6 +477,12 @@ class OrchestratorAgent(SocialAgent):
                 )
             )
             dup = check_duplicate(draft.body, context.comparison_texts, self.settings.content_similarity_threshold)
+            if not dup.is_duplicate and self.semantic is not None:
+                # same check by meaning: a rewrite of a recent post that shares few words with it
+                same = await self.semantic.content_duplicate(f"{draft.headline}\n{draft.body}",
+                                                             [r.execution_id for r in context.records])
+                if same is not None:
+                    dup = DuplicateCheck(True, same[1], same[0], f"same meaning (similarity {same[1]:.2f})")
             if not dup.is_duplicate:
                 break
             if verbatim:
@@ -468,65 +543,56 @@ class OrchestratorAgent(SocialAgent):
         async with self._step(record, "content"):
             await self._write_content(record, topic, angle, research, trigger, page, brand)
 
-        async with self._step(record, "image"):
-            image = await self.image_generator.run(
-                ImageInput(
-                    original_topic=topic,
-                    angle=angle,
-                    content=record.generated_content or "",
-                    image_mode=req.preferences.image_mode,
-                    image_style=req.preferences.image_style,
-                    # What the user actually asked for (their topic, notes or script) steers the image first.
-                    user_request="\n".join(part for part in (req.topic, req.text, req.script) if part) or None,
-                    headline=record.content_headline,
-                    promotional=req.preferences.post_style == "promotional",
-                    offer=req.preferences.offer,
-                    brand_name=page.name if page else (brand.name if brand else None),
-                    brand_color=page.theme_color if page else (brand.theme_color if brand else None),
-                    logo_urls=page.logo_urls if page else (brand.logo_urls if brand else []),
-                    uploaded_image=req.uploaded_image,
-                    sizes=sizes_for((p.value for p in req.platforms), req.preferences.image_formats),  # the format of each platform
-                ),
-                selection=(req.preferences.image_provider, req.preferences.image_model),
-            )
-            record.image_provider, record.image_model = image.provider, image.model
-            record.image_slides = list(image.slides)
-            record.image_status = image.status
-            record.image_path = image.path
-            record.image_variants = image.variants
-            record.image_concept = image.concept
-            record.warnings.extend(image.warnings)  # e.g. a word on the poster may be misspelled
-            if image.status == ImageStatus.FAILED:
-                record.steps["image"] = StepStatus.FAILED
-                record.warnings.append(image.error or "Image step failed")
-                if not req.preferences.allow_post_without_image:
-                    raise WorkflowError(f"Image required but unavailable: {image.error}")
-            elif image.status == ImageStatus.SKIPPED:
-                record.steps["image"] = StepStatus.SKIPPED
-                if req.preferences.image_mode != ImageMode.NONE and image.error:
-                    record.warnings.append(image.error)
-
-        async with self._step(record, "video"):
-            video = await self._make_video(record, trigger)
-
-        async with self._step(record, "captions"):
-            captions = await self.caption_generator.run(
-                CaptionInput(
-                    original_topic=topic,
-                    angle=angle,
-                    content=record.generated_content or "",
-                    platforms=req.platforms,
-                    preferences=req.preferences,
-                    link=page.url if page else self._brand_link(trigger, brand),
-                    brand_voice=brand.voice if brand and brand.voice else None,
+        # Captions need only the written post, not the picture: they are written while the image (and
+        # video) are made. The image step is about 70% of a post, so this takes the captions off the clock.
+        captions_task = asyncio.create_task(
+            self._write_captions(record, trigger, topic, angle, page, brand), name=f"captions-{record.execution_id}")
+        try:
+            async with self._step(record, "image"):
+                image = await self.image_generator.run(
+                    ImageInput(
+                        original_topic=topic,
+                        angle=angle,
+                        content=record.generated_content or "",
+                        image_mode=req.preferences.image_mode,
+                        image_style=req.preferences.image_style,
+                        # What the user actually asked for (their topic, notes or script) steers the image first.
+                        user_request="\n".join(part for part in (req.topic, req.text, req.script) if part) or None,
+                        headline=record.content_headline,
+                        promotional=req.preferences.post_style == "promotional",
+                        offer=req.preferences.offer,
+                        brand_name=page.name if page else (brand.name if brand else None),
+                        brand_color=page.theme_color if page else (brand.theme_color if brand else None),
+                        logo_urls=page.logo_urls if page else (brand.logo_urls if brand else []),
+                        uploaded_image=req.uploaded_image,
+                        sizes=sizes_for((p.value for p in req.platforms), req.preferences.image_formats),  # the format of each platform
+                    ),
+                    selection=(req.preferences.image_provider, req.preferences.image_model),
                 )
-            )
-            record.caption = captions.linkedin_caption
-            record.whatsapp_message = captions.whatsapp_message
-            record.instagram_caption = captions.instagram_caption or None
-            record.twitter_text = captions.twitter_text or None
-            record.hashtags = captions.hashtags
-            record.content_description = captions.description or None
+                record.image_provider, record.image_model = image.provider, image.model
+                record.image_slides = list(image.slides)
+                record.image_status = image.status
+                record.image_path = image.path
+                record.image_variants = image.variants
+                record.image_concept = image.concept
+                record.warnings.extend(image.warnings)  # e.g. a word on the poster may be misspelled
+                if image.status == ImageStatus.FAILED:
+                    record.steps["image"] = StepStatus.FAILED
+                    record.warnings.append(image.error or "Image step failed")
+                    if not req.preferences.allow_post_without_image:
+                        raise WorkflowError(f"Image required but unavailable: {image.error}")
+                elif image.status == ImageStatus.SKIPPED:
+                    record.steps["image"] = StepStatus.SKIPPED
+                    if req.preferences.image_mode != ImageMode.NONE and image.error:
+                        record.warnings.append(image.error)
+
+            async with self._step(record, "video"):
+                video = await self._make_video(record, trigger)
+        except BaseException:
+            captions_task.cancel()  # the post stops here: do not leave the captions running
+            await asyncio.gather(captions_task, return_exceptions=True)
+            raise
+        captions = await captions_task
 
         group_ids = await self._resolve_group_ids(trigger)
         record.whatsapp_group_ids = group_ids
@@ -1144,10 +1210,30 @@ class OrchestratorAgent(SocialAgent):
         if req.website:  # understand the product first: read its website
             url = find_url(req.website) or await locate_website(req.website, self.web_search.provider)
             page = await retry_async(lambda: fetch_website(url), self.policy, label="website fetch")
+            await self._remember_page(page)
             req = req.model_copy(update={"context": page.digest(3500), "product": req.product or page.name})
         elif req.text and req.text.strip():
             req = req.model_copy(update={"context": req.text.strip()[:3500]})
-        return await self.idea_suggester.run(req)
+        ideas = await self.idea_suggester.run(req)
+        semantic = self.semantic if self.semantic is not None and self.semantic.enabled else None
+        if semantic is None:
+            return ideas
+        if not req.own_topic:
+            # drop ideas this brand was shown before in other words; ask once more if none are left
+            fresh, repeats = await semantic.new_ideas(ideas)
+            if repeats and not fresh:
+                try:
+                    again = await self.idea_suggester.run(req.model_copy(update={"avoid": [*req.avoid, *repeats]}))
+                    fresh, _ = await semantic.new_ideas(again)
+                    fresh = fresh or again
+                except Exception:  # better a familiar idea than no idea
+                    fresh = ideas
+            ideas = fresh
+        try:
+            await semantic.remember_ideas(ideas)
+        except Exception as exc:
+            log.warning("Could not remember suggested ideas: %s", exc)
+        return ideas
 
     async def publish_approved(self, execution_id: str) -> ExecutionRecord:
         """Publish a post the user approved, exactly as it was shown to them."""

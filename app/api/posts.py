@@ -1,6 +1,7 @@
 """Post APIs: one-time posts (Mode A) and recurring posts (Mode B) created from one endpoint."""
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Literal, Optional
 
@@ -28,6 +29,7 @@ from app.utils.aspects import DEFAULT_FORMAT, PLATFORM_IMAGE_CONFIG, UnknownImag
 from app.agents.idea_suggester import IdeaRequest
 from app.utils.image_models import REMOVED_PROVIDERS, ImageChoiceError, normalize_selection
 from app.utils.logger import get_logger
+from app.utils.file_handler import media_key
 from app.utils.media_handler import InvalidImageError, save_image_bytes
 
 router = APIRouter(prefix="/api/posts", tags=["posts"])
@@ -50,6 +52,7 @@ async def _store_upload(image: UploadFile, container: AppContainer) -> str:
         path, _ = save_image_bytes(data, container.settings.upload_dir, max_bytes, prefix="up_")
     except InvalidImageError as exc:
         raise HTTPException(HTTP_422, str(exc)) from exc
+    await asyncio.to_thread(media_key, path)  # keep the upload in the media store (the database with DATABASE_URL)
     return path.name
 
 
@@ -460,6 +463,11 @@ async def list_posts(
     container: AppContainer = Depends(get_container),
 ):
     """Every post created by this app, newest first: execution id plus each platform's post id."""
+    if not platform and not published_only:  # the common case: one page straight from the storage
+        total = await container.history.count(schedule_id=schedule_id, status=status_filter)
+        page = await container.history.list(schedule_id=schedule_id, status=status_filter, limit=limit, offset=offset)
+        return PostListResponse(total=total, limit=limit, offset=offset, items=[PostSummary.from_record(r) for r in page])
+    # filters on the publish results (per platform, published only) still need every post's results
     records = await container.history.list(schedule_id=schedule_id, status=status_filter, limit=1_000_000)
     items = [PostSummary.from_record(r) for r in records]
     if platform:
@@ -497,6 +505,33 @@ async def posting_history(
         limit=limit,
         offset=offset,
     )
+
+
+@router.get("/search", response_model=list[PostSummary])
+async def search_posts(
+    q: str = Query(..., min_length=2, max_length=300, description="What to look for, in your own words"),
+    limit: int = Query(20, ge=1, le=100),
+    container: AppContainer = Depends(get_container),
+):
+    """Your posts that match ``q``, best first.
+
+    With PostgreSQL: keyword search and meaning search (embeddings) together, so "time-saving tips"
+    also finds a post about "working faster". Otherwise: posts whose topic, angle or text contain the words.
+    """
+    if container.semantic is not None:
+        found = await container.semantic.search_posts(q, limit)
+        records = [await container.history.get(eid) for eid, _ in found]
+        return [PostSummary.from_record(r) for r in records if r is not None]
+    words = [w for w in q.lower().split() if len(w) > 1]
+    matches = []
+    for record in await container.history.list(limit=10_000):
+        text = " ".join(filter(None, (record.original_topic, record.content_angle, record.content_headline,
+                                      record.generated_content))).lower()
+        hits = sum(w in text for w in words)
+        if hits:
+            matches.append((hits, record))
+    matches.sort(key=lambda m: (-m[0], -m[1].created_at.timestamp()))
+    return [PostSummary.from_record(r) for _, r in matches[:limit]]
 
 
 @router.get("/{post_id}", response_model=ExecutionRecord)

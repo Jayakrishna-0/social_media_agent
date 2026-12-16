@@ -1,6 +1,7 @@
 """Shared fixtures: an app with mock connectors, a fake LLM and a throwaway data folder."""
 from __future__ import annotations
 
+import os
 import sys
 import types
 import typing
@@ -22,6 +23,27 @@ from app.main import create_app  # noqa: E402
 
 ADMIN_KEY = "admin-test-key"
 CSRF = {"X-Requested-With": "fetch"}
+
+# Set TEST_DATABASE_URL to run the whole suite on PostgreSQL (a database used only for tests: every
+# table is emptied before each test). Unset: the JSON storage in a temporary folder.
+TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "").strip()
+
+
+def reset_test_database() -> None:
+    """Apply the migrations and empty every table (keeps the schema)."""
+    import psycopg
+    from psycopg.rows import dict_row
+
+    from app.db.migrate import apply_migrations
+    from app.db.pool import normalize_url
+
+    with psycopg.connect(normalize_url(TEST_DATABASE_URL), row_factory=dict_row) as conn:
+        apply_migrations(conn)
+        tables = [r["tablename"] for r in conn.execute(
+            "SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> 'schema_migrations'")]
+        if tables:
+            conn.execute(f"TRUNCATE {', '.join(tables)} CASCADE")
+        conn.commit()
 
 
 def _fake_value(annotation: Any, name: str) -> Any:
@@ -94,6 +116,9 @@ def make_settings(tmp: Path, **overrides: Any) -> Settings:
         retry_max_delay_seconds=0.0,
         session_secret="test-secret",
         rate_limit_per_minute=1000,
+        database_url=TEST_DATABASE_URL or None,
+        media_cache_dir=tmp / "media_cache",
+        embeddings_enabled=False,  # no model download in tests; test_embeddings.py injects a fake embedder
     )
     values.update(overrides)
     return Settings(_env_file=None, **values)
@@ -108,6 +133,8 @@ def _fresh_module_state():
     _rate_limiter._hits.clear()
     connectors_api._status_cache.clear()
     connectors_api._action_locks.clear()
+    if TEST_DATABASE_URL:
+        reset_test_database()
     yield
 
 
@@ -147,6 +174,13 @@ def create_post(browser: TestClient, topic: str = "Team productivity", platforms
     r = browser.post("/api/posts/create", data=data, headers=headers)
     assert r.status_code in (200, 201, 202), r.text
     return r.json()
+
+
+def stored_text(client: TestClient, container, collection) -> str:
+    """Everything stored in a collection as text (works for the JSON files and PostgreSQL)."""
+    import json
+
+    return json.dumps(client.portal.call(container.storage.list, collection), default=str)
 
 
 def admin_headers() -> dict:

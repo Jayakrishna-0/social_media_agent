@@ -1,8 +1,8 @@
 """APScheduler service (a normal Python service, not an AI agent). Verified against APScheduler 3.11.
 
-Exactly one process may own the jobs: ownership is a non-blocking file lock in the data
-directory. Run it inside the API process for development (SCHEDULER_ENABLED=true) or as a
-dedicated process in production:
+Exactly one process may own the jobs: ownership is a PostgreSQL advisory lock when DATABASE_URL
+is set (works across machines), else a non-blocking file lock in the data directory. Run it inside
+the API process for development (SCHEDULER_ENABLED=true) or as a dedicated process in production:
 
     python -m app.scheduler.scheduler
 """
@@ -28,6 +28,56 @@ log = get_logger(__name__)
 RECONCILE_JOB_ID = "system_reconcile_schedules"
 
 
+class _FileOwnerLock:
+    def __init__(self, settings: Settings):
+        self._lock = FileLock(str(settings.data_dir / "scheduler.owner.lock"))
+
+    def try_acquire(self) -> bool:
+        try:
+            self._lock.acquire(timeout=0)
+            return True
+        except Timeout:
+            return False
+
+    def release(self) -> None:
+        self._lock.release()
+
+
+class _PostgresOwnerLock:
+    """A session advisory lock on a connection kept open while this process owns the jobs."""
+
+    _KEY = (727_302, 1)
+
+    def __init__(self, url: str):
+        self.url = url
+        self._conn = None
+
+    def try_acquire(self) -> bool:
+        import psycopg
+
+        from app.db.pool import normalize_url
+
+        conn = psycopg.connect(normalize_url(self.url), autocommit=True, connect_timeout=10)
+        if conn.execute("SELECT pg_try_advisory_lock(%s, %s)", self._KEY).fetchone()[0]:
+            self._conn = conn
+            return True
+        conn.close()
+        return False
+
+    def release(self) -> None:
+        if self._conn is not None:
+            try:
+                self._conn.execute("SELECT pg_advisory_unlock(%s, %s)", self._KEY)
+            finally:
+                self._conn.close()
+                self._conn = None
+
+
+def _owner_lock(settings: Settings):
+    url = settings.database_url.get_secret_value().strip() if settings.database_url else ""
+    return _PostgresOwnerLock(url) if url else _FileOwnerLock(settings)
+
+
 class SchedulerService:
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -40,7 +90,7 @@ class SchedulerService:
                 "misfire_grace_time": settings.scheduler_misfire_grace_seconds,
             },
         )
-        self._owner_lock = FileLock(str(settings.data_dir / "scheduler.owner.lock"))
+        self._owner_lock = _owner_lock(settings)
         self.is_owner = False
         self.job_status: dict[str, dict[str, Any]] = {}
         self.scheduler.add_listener(
@@ -55,9 +105,7 @@ class SchedulerService:
         """Start if this process can own the jobs. Returns False when another instance owns them."""
         if self.running:
             return True
-        try:
-            self._owner_lock.acquire(timeout=0)
-        except Timeout:
+        if not self._owner_lock.try_acquire():
             log.warning("Another scheduler instance owns the jobs; this process will not run schedules")
             return False
         self.is_owner = True

@@ -37,7 +37,7 @@ from app.tools.formatter_tools import (
     truncate_weighted,
     twitter_length,
 )
-from app.utils.file_handler import UnsafePathError, resolve_project_path, to_project_relative
+from app.utils.file_handler import UnsafePathError, resolve_media, media_key
 from app.utils.logger import get_logger
 from app.utils.media_handler import InvalidImageError, convert_for_platform
 
@@ -98,22 +98,22 @@ class PostFormatterAgent(SocialAgent):
         rules = PLATFORM_RULES[platform]
         try:
             # the picture made in this platform's shape, else the main one
-            path = resolve_project_path(image.variants.get(platform.value) or image.path, [self.settings.generated_images_dir, self.settings.upload_dir])
+            path = resolve_media(image.variants.get(platform.value) or image.path, [self.settings.generated_images_dir, self.settings.upload_dir])
             converted = convert_for_platform(path, rules.max_image_bytes, set(rules.image_mimes))
         except (UnsafePathError, InvalidImageError, OSError) as exc:
             return None, f"{platform.value}: image dropped ({exc})"
         warning = f"{platform.value}: image re-encoded to meet format/size limits" if converted != path else None
-        return to_project_relative(converted), warning
+        return media_key(converted), warning
 
     def _video_path(self, video: Optional[VideoResult]) -> Optional[str]:
         """The rendered MP4, if there is one and it is still inside generated_videos/."""
         if video is None or video.status != VideoStatus.GENERATED or not video.path:
             return None
         try:
-            path = resolve_project_path(video.path, [self.settings.generated_videos_dir])
+            path = resolve_media(video.path, [self.settings.generated_videos_dir])
         except UnsafePathError:
             return None
-        return to_project_relative(path) if path.is_file() else None
+        return media_key(path) if path.is_file() else None
 
     async def run(self, data: FormatInput) -> FormattedPayloads:
         result = FormattedPayloads(media_mix=data.preferences.media_mix)

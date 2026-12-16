@@ -221,15 +221,11 @@ class PostingAgent:
         return await self.history.update(execution_id, apply)
 
     async def feed(self) -> list[ExecutionRecord]:
-        records = await self.history.list(limit=1_000_000)
-        items = [r for r in records if r.execution_type == ExecutionType.AGENT
-                 and r.feed_state == FeedState.NEW and r.status in _WAITING]
+        items = await self.history.agent_posts(FeedState.NEW.value, [s.value for s in _WAITING])
         return sorted(items, key=lambda r: r.planned_for or r.created_at)
 
     async def queued(self) -> list[ExecutionRecord]:
-        records = await self.history.list(limit=1_000_000)
-        items = [r for r in records if r.execution_type == ExecutionType.AGENT
-                 and r.feed_state == FeedState.KEPT and r.status in _WAITING]
+        items = await self.history.agent_posts(FeedState.KEPT.value, [s.value for s in _WAITING])
         return sorted(items, key=lambda r: r.planned_for or r.created_at)
 
     # ------------------------------------------------------------------ every minute (system task)
@@ -240,12 +236,11 @@ class PostingAgent:
             log.exception("Publishing scheduled feed posts failed")
 
     async def _publish_due(self, now: datetime) -> None:
-        due = []
-        for raw in await self.history.storage.list(Collection.HISTORY):
-            if (raw.get("execution_type") == ExecutionType.AGENT.value and raw.get("feed_state") == FeedState.KEPT.value
-                    and raw.get("status") == ExecutionStatus.AWAITING_APPROVAL.value and raw.get("planned_for")
-                    and datetime.fromisoformat(raw["planned_for"]) <= now):
-                due.append((owner_of(raw), raw.get("brand_id"), raw["execution_id"]))
+        # only the queued posts whose time has come (this runs every minute: never read every post)
+        due = [(owner_of(raw), raw.get("brand_id"), raw["execution_id"])
+               for raw in await self.history.storage.find(Collection.HISTORY, where={
+                   "execution_type": ExecutionType.AGENT.value, "feed_state": FeedState.KEPT.value,
+                   "status": ExecutionStatus.AWAITING_APPROVAL.value, "planned_for": ("<=", now)})]
         for user_id, brand_id, execution_id in due:
             ctx = await self.brand_context(user_id, brand_id)
             if ctx is None:

@@ -3,7 +3,8 @@ import time
 
 from fastapi.testclient import TestClient
 
-from conftest import CSRF, FakeMailer, fake_runner, make_settings, signup
+from conftest import CSRF, FakeMailer, fake_runner, make_settings, signup, stored_text
+from app.storage.base_storage import Collection
 
 
 def _signup(client, email, password="password123"):
@@ -64,7 +65,7 @@ def test_expired_code_is_refused(client, container):
 
 def test_code_is_stored_hashed(client, container):
     _signup(client, "hash@example.com")
-    raw = (container.settings.data_dir / "users.json").read_text(encoding="utf-8")
+    raw = stored_text(client, container, Collection.USERS)
     assert _code(client, "hash@example.com") not in raw
 
 

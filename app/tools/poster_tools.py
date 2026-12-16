@@ -19,7 +19,7 @@ from app.integrations.whatsapp_group_manager import WhatsAppGroupManager
 from app.schemas.input_schema import Platform
 from app.schemas.post_schema import DestinationResult, ErrorKind, FormattedPayloads, PublishStatus, utcnow
 from app.storage.history_manager import HistoryManager
-from app.utils.file_handler import UnsafePathError, resolve_project_path
+from app.utils.file_handler import UnsafePathError, resolve_media
 from app.utils.logger import get_logger
 from app.utils.retry_handler import RetryPolicy
 
@@ -73,7 +73,7 @@ class PublishingService:
         if not relative:
             return None
         try:
-            path = resolve_project_path(relative, self.media_dirs)
+            path = resolve_media(relative, self.media_dirs)
         except UnsafePathError:
             log.error("Refusing to publish image outside media directories: %s", relative)
             return None

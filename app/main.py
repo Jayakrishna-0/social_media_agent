@@ -93,7 +93,8 @@ def register_exception_handlers(app: FastAPI) -> None:
 def create_app(settings: Optional[Settings] = None, container: Optional[AppContainer] = None) -> FastAPI:
     settings = settings or (container.settings if container else get_settings())
     settings.ensure_directories()
-    setup_logging(settings.log_level, settings.log_dir)
+    # with PostgreSQL, warnings and errors go to the app_logs table (attached at startup), not to logs/
+    setup_logging(settings.log_level, None if settings.uses_database else settings.log_dir)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):

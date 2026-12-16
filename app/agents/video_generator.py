@@ -28,7 +28,7 @@ from app.agents.claude_code import buffer_options, cli_path, run_subprocess_safe
 from app.utils.token_usage import record_usage
 from app.config import Settings
 from app.schemas.post_schema import VideoResult, VideoStatus
-from app.utils.file_handler import to_project_relative
+from app.utils.file_handler import media_key
 from app.utils.logger import get_logger
 from app.video import tts
 from app.video.film_project import FilmProject, RenderError, probe_seconds
@@ -531,11 +531,16 @@ Look at the ones you use (Read the file) before placing them. Show the product w
         s.generated_videos_dir.mkdir(parents=True, exist_ok=True)
         final = s.generated_videos_dir / f"{data.execution_id}_{data.aspect}.mp4"
         shutil.copy2(project.video, final)
+        key = await asyncio.to_thread(media_key, final)  # stores the video (the database with DATABASE_URL)
+        seconds = round(await asyncio.to_thread(probe_seconds, final), 2)
+        # the finished video is stored: its work folder (scaffold, voice-over, transcript) is no longer needed.
+        # A failed run keeps its folder for a day (transcript.jsonl says why); app/storage/work_files.py removes it.
+        await asyncio.to_thread(shutil.rmtree, project.dir, True)
         return VideoResult(
             status=VideoStatus.GENERATED,
-            path=to_project_relative(final),
+            path=key,
             aspect=data.aspect,
-            duration_seconds=round(await asyncio.to_thread(probe_seconds, final), 2),
+            duration_seconds=seconds,
             summary=(note + state.summary).strip(),
             claims_needing_check=state.claims_needing_check,
             cost_usd=state.cost_usd,

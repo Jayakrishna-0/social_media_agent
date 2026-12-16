@@ -58,6 +58,30 @@ class Settings(BaseSettings):
     # At most this many Composio requests in flight across all users (stays under Composio's rate limit).
     composio_max_concurrency: int = 16
 
+    # --- Database ----------------------------------------------------------
+    # PostgreSQL (with pgvector). Set: every record is stored there; empty: data/*.json files.
+    database_url: Optional[SecretStr] = None
+    database_pool_size: int = Field(default=5, ge=1, le=50)
+    # With DATABASE_URL, images/videos/uploads are stored in the database; tools that need a real
+    # file get a copy in this cache folder (empty = the system temp folder, outside the project).
+    media_cache_dir: Optional[Path] = None
+    # Work files outside the project (video work folders, media copies) unused this long are deleted
+    work_files_max_age_hours: float = Field(default=24, ge=1)
+    # Warnings and errors kept in the app_logs table this many days (0 = keep all)
+    app_logs_retention_days: int = Field(default=30, ge=0, le=3650)
+    # Meaning-based similarity and search (needs DATABASE_URL). The model runs in-process with
+    # sentence-transformers; Google's EmbeddingGemma is gated: accept its license on Hugging Face once.
+    embeddings_enabled: bool = True
+    embedding_model: str = "google/embeddinggemma-300m"  # a Hugging Face model id or a local folder
+    hf_token: Optional[SecretStr] = None  # Hugging Face read token for gated models (else the saved login)
+    # cosine similarity at or above which two texts count as "the same thing". Calibrated for
+    # EmbeddingGemma on rewrites vs different texts (2026-12-11): post text 0.73+ vs <=0.60, ideas 0.74+
+    # vs <=0.50, angles 0.76+ vs <=0.80 (angles share the topic, so that one is set cautiously high).
+    # Another model scores on another scale: calibrate again when EMBEDDING_MODEL changes.
+    embedding_angle_threshold: float = Field(default=0.82, ge=0, le=1)
+    embedding_content_threshold: float = Field(default=0.70, ge=0, le=1)
+    embedding_idea_threshold: float = Field(default=0.65, ge=0, le=1)
+
     # --- Paths -------------------------------------------------------------
     data_dir: Path = PROJECT_ROOT / "data"
     upload_dir: Path = PROJECT_ROOT / "uploads"
@@ -203,6 +227,10 @@ class Settings(BaseSettings):
 
     # --- Uploads -----------------------------------------------------------
     max_upload_mb: int = 8
+    # Days a post's original image/video files are kept after their last use; the post itself
+    # (text, destinations, a small preview) is kept forever. 0 = never delete media.
+    # Read by the media cleanup job (planned, not built yet).
+    media_retention_days: int = Field(default=90, ge=0, le=3650)
 
     @field_validator("*", mode="before")
     @classmethod
@@ -250,8 +278,17 @@ class Settings(BaseSettings):
     def max_upload_bytes(self) -> int:
         return self.max_upload_mb * 1024 * 1024
 
+    @property
+    def uses_database(self) -> bool:
+        return bool(self.database_url and self.database_url.get_secret_value().strip())
+
     def ensure_directories(self) -> None:
-        for path in (self.data_dir, self.upload_dir, self.generated_images_dir, self.generated_videos_dir, self.log_dir):
+        dirs = [self.data_dir, self.upload_dir, self.generated_images_dir, self.generated_videos_dir, self.log_dir]
+        for path in dirs:
+            # with PostgreSQL nothing is created in the project: records and logs are in the database, and
+            # the media folders are moved to the temp cache (dependencies.configure_media) before use
+            if self.uses_database and (path.resolve() == PROJECT_ROOT or PROJECT_ROOT in path.resolve().parents):
+                continue
             path.mkdir(parents=True, exist_ok=True)
 
 

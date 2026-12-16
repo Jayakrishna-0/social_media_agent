@@ -43,21 +43,27 @@ def new_execution_id() -> str:
 
 
 class HistoryManager:
-    def __init__(self, storage: BaseStorage):
+    def __init__(self, storage: BaseStorage, semantic=None):
         self.storage = storage
+        # app/embeddings/semantic.py (PostgreSQL only): fills embeddings after saves, checks angles by meaning
+        self.semantic = semantic
+
+    def _embed_later(self, execution_id: str) -> None:
+        if self.semantic is not None:
+            self.semantic.schedule_refresh(execution_id)
 
     # -- CRUD ---------------------------------------------------------------
     async def save(self, record: ExecutionRecord) -> ExecutionRecord:
         stamp(record)  # a new post belongs to whoever created it, and their current brand
         record.updated_at = utcnow()
 
-        def op(items: Items) -> None:
-            existing = items.get(record.execution_id)
+        def op(existing: Optional[dict], _others: list) -> tuple[None, dict]:
             if existing is not None and not visible(existing):
                 raise ExecutionNotFoundError(record.execution_id)
-            items[record.execution_id] = to_record(record)
+            return None, to_record(record)
 
-        await self.storage.mutate(Collection.HISTORY, op)
+        await self.storage.mutate_one(Collection.HISTORY, record.execution_id, op)  # this post only
+        self._embed_later(record.execution_id)
         return record
 
     async def get(self, execution_id: str) -> Optional[ExecutionRecord]:
@@ -73,17 +79,28 @@ class HistoryManager:
     async def update(self, execution_id: str, fn: Callable[[ExecutionRecord], None]) -> ExecutionRecord:
         """Atomically load, modify and persist a single record."""
 
-        def op(items: Items) -> ExecutionRecord:
-            raw = items.get(execution_id)
+        def op(raw: Optional[dict], _others: list) -> tuple[ExecutionRecord, dict]:
             if raw is None or not visible(raw):
                 raise ExecutionNotFoundError(execution_id)
             record = ExecutionRecord.model_validate(raw)
             fn(record)
             record.updated_at = utcnow()
-            items[execution_id] = to_record(record)
-            return record
+            return record, to_record(record)
 
-        return await self.storage.mutate(Collection.HISTORY, op)
+        record = await self.storage.mutate_one(Collection.HISTORY, execution_id, op)  # this post only
+        self._embed_later(execution_id)
+        return record
+
+    @staticmethod
+    def _filters(schedule_id: Optional[str], topic_key: Optional[str], status) -> dict:
+        where: dict = {}
+        if schedule_id:
+            where["schedule_id"] = schedule_id
+        if topic_key:
+            where["topic_key"] = topic_key
+        if status:
+            where["status"] = status.value if hasattr(status, "value") else status
+        return where
 
     async def list(
         self,
@@ -94,26 +111,32 @@ class HistoryManager:
         limit: int = 50,
         offset: int = 0,
     ) -> list[ExecutionRecord]:
-        records = [ExecutionRecord.model_validate(r) for r in await self.storage.list(Collection.HISTORY) if visible(r)]
-        if schedule_id:
-            records = [r for r in records if r.schedule_id == schedule_id]
-        if topic_key:
-            records = [r for r in records if r.topic_key == topic_key]
-        if status:
-            records = [r for r in records if r.status == status]
-        records.sort(key=lambda r: r.created_at, reverse=True)
-        return records[offset : offset + limit]
+        """The current user's posts, newest first: one page, filtered by the storage (not in Python)."""
+        raws = await self.storage.find(Collection.HISTORY, where=self._filters(schedule_id, topic_key, status),
+                                       visible_only=True, order_by="created_at", descending=True,
+                                       limit=limit, offset=offset)
+        return [ExecutionRecord.model_validate(r) for r in raws]
+
+    async def count(self, *, schedule_id: Optional[str] = None, topic_key: Optional[str] = None,
+                    status: Optional[ExecutionStatus] = None) -> int:
+        return await self.storage.count(Collection.HISTORY, where=self._filters(schedule_id, topic_key, status),
+                                        visible_only=True)
+
+    async def agent_posts(self, feed_state: str, statuses: list[str]) -> list[ExecutionRecord]:
+        """The current user's daily-agent posts in one feed state (the feed, or the queue)."""
+        raws = await self.storage.find(Collection.HISTORY, visible_only=True, where={
+            "execution_type": "AGENT", "feed_state": feed_state, "status": statuses})
+        return [ExecutionRecord.model_validate(r) for r in raws]
 
     # -- freshness ------------------------------------------------------------
     async def recent_for_topic(self, topic: str, limit: int, exclude_execution_id: Optional[str] = None) -> list[ExecutionRecord]:
         """Recent executions for a topic that hold an angle or published content (shared across schedules)."""
-        key = normalize_topic_key(topic)
-        records = await self.list(topic_key=key, limit=10_000)
-        return [
-            r
-            for r in records
-            if r.execution_id != exclude_execution_id and r.status in _ANGLE_HOLDING_STATUSES
-        ][:limit]
+        where = {"topic_key": normalize_topic_key(topic), "status": [s.value for s in _ANGLE_HOLDING_STATUSES]}
+        if exclude_execution_id:
+            where["execution_id"] = ("!=", exclude_execution_id)
+        raws = await self.storage.find(Collection.HISTORY, where=where, visible_only=True,
+                                       order_by="created_at", descending=True, limit=limit)
+        return [ExecutionRecord.model_validate(r) for r in raws]
 
     async def reserve_angle(
         self,
@@ -129,33 +152,41 @@ class HistoryManager:
         Returns None on success, or the conflicting angle if a recent/in-flight execution for
         the same topic already holds a similar one. Runs under the storage lock, so two
         schedules firing at the same instant cannot both claim the same angle.
+
+        With embeddings on, an angle that means the same as a recent one (in other words) is also a
+        conflict. That check runs just before the locked word check, so it is not atomic with it.
         """
         key = normalize_topic_key(topic)
+        raw = await self.storage.get(Collection.HISTORY, execution_id)
+        if raw is None or not visible(raw):
+            raise ExecutionNotFoundError(execution_id)
+        owner, brand = owner_of(raw), raw.get("brand_id")  # angles are only compared with the same user's posts
+        if self.semantic is not None and self.semantic.enabled:
+            same = await self.semantic.angle_conflict(execution_id, owner, brand, key, angle, lookback)
+            if same:
+                return same
 
-        def op(items: Items) -> Optional[str]:
-            if execution_id not in items or not visible(items[execution_id]):
+        # the post and its recent same-topic neighbours are read and the angle claimed in one locked step
+        recent = {"where": {"topic_key": key, "owner": owner, "brand_id": brand, "execution_id": ("!=", execution_id),
+                            "status": [s.value for s in _ANGLE_HOLDING_STATUSES], "content_angle": ("!=", None)},
+                  "order_by": "created_at", "descending": True, "limit": lookback}
+
+        def op(current: Optional[dict], others: list) -> tuple[Optional[str], Optional[dict]]:
+            if current is None or not visible(current):
                 raise ExecutionNotFoundError(execution_id)
-            owner = owner_of(items[execution_id])  # angles are only compared with the same user's posts
-            brand = items[execution_id].get("brand_id")
-            others = [
-                ExecutionRecord.model_validate(raw)
-                for eid, raw in items.items()
-                if eid != execution_id and raw.get("topic_key") == key and owner_of(raw) == owner
-                and raw.get("brand_id") == brand
-            ]
-            others = [o for o in others if o.status in _ANGLE_HOLDING_STATUSES and o.content_angle]
-            others.sort(key=lambda r: r.created_at, reverse=True)
-            conflict = is_similar_angle(angle, [o.content_angle for o in others[:lookback]], threshold, topic)
+            conflict = is_similar_angle(angle, [o["content_angle"] for o in others], threshold, topic)
             if conflict:
-                return conflict
-            record = ExecutionRecord.model_validate(items[execution_id])
+                return conflict, None
+            record = ExecutionRecord.model_validate(current)
             record.content_angle = angle
             record.angle_reserved_at = utcnow()
             record.updated_at = utcnow()
-            items[execution_id] = to_record(record)
-            return None
+            return None, to_record(record)
 
-        return await self.storage.mutate(Collection.HISTORY, op)
+        conflict = await self.storage.mutate_one(Collection.HISTORY, execution_id, op, related=recent)
+        if conflict is None:
+            self._embed_later(execution_id)
+        return conflict
 
     async def record_destination(self, execution_id: str, result: DestinationResult) -> ExecutionRecord:
         def apply(record: ExecutionRecord) -> None:
@@ -167,11 +198,8 @@ class HistoryManager:
 
     async def find_destination(self, idempotency_key: str) -> Optional[DestinationResult]:
         """Find a prior publish for the same idempotency key (used to block duplicate posts)."""
-        for raw in await self.storage.list(Collection.HISTORY):
-            for dest in raw.get("destination_results", []):
-                if dest.get("idempotency_key") == idempotency_key:
-                    return DestinationResult.model_validate(dest)
-        return None
+        found = await self.storage.find_destination(idempotency_key)  # one indexed lookup in PostgreSQL
+        return DestinationResult.model_validate(found) if found else None
 
     # -- recovery -------------------------------------------------------------
     async def mark_interrupted(self) -> int:

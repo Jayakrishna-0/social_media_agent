@@ -16,7 +16,7 @@ from typing import Any, Optional
 from urllib.parse import quote
 
 from app.auth.context import PerUser, current_user
-from app.config import PROJECT_ROOT, Settings
+from app.config import Settings
 from app.integrations.base_connector import GroupCapableConnector, UnsupportedOperationError
 from app.integrations.composio_client import (
     AccountLookup,
@@ -40,6 +40,7 @@ from app.schemas.connector_schema import (
 )
 from app.schemas.input_schema import Platform
 from app.schemas.post_schema import ErrorKind, PublishStatus
+from app.utils.file_handler import media_key
 from app.utils.logger import get_logger
 
 log = get_logger(__name__)
@@ -246,7 +247,7 @@ class WhatsAppConnector(GroupCapableConnector):
         base = self.settings.public_media_base_url
         if not base:
             return None
-        rel = image_path.resolve().relative_to(PROJECT_ROOT).as_posix()
+        rel = media_key(image_path, save=False)  # "<folder>/<file>", wherever the media folders are
         return f"{base.rstrip('/')}/{quote(rel)}"
 
     supports_video = True

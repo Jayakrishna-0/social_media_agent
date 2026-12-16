@@ -47,10 +47,15 @@ class Usage:
 class UsageTracker:
     total: Usage = field(default_factory=Usage)
     by_source: dict[str, Usage] = field(default_factory=dict)
+    # A step's own tracker passes everything on to the execution's tracker, so steps that run at the
+    # same time (image and captions) each count only their own calls while the totals stay complete.
+    parent: Optional["UsageTracker"] = None
 
     def record(self, source: str, input_tokens: int, output_tokens: int, total_tokens: int) -> None:
         self.total.add(input_tokens, output_tokens, total_tokens)
         self.by_source.setdefault(source, Usage()).add(input_tokens, output_tokens, total_tokens)
+        if self.parent is not None:
+            self.parent.record(source, input_tokens, output_tokens, total_tokens)
 
     def snapshot(self) -> Usage:
         return self.total.copy()

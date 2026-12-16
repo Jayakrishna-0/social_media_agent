@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ipaddress
+import os
 import re
 import socket
 import uuid
@@ -54,6 +55,52 @@ def resolve_project_path(relative: str, allowed_dirs: list[Path]) -> Path:
         if candidate.parent == allowed.resolve():
             return candidate
     raise UnsafePathError("Stored path is outside the allowed media directories")
+
+
+# --- media files (see app/storage/media_store.py) ----------------------------------------------
+def media_key(path: Path, save: bool = True) -> str:
+    """The key a record stores for a finished media file: "<folder>/<filename>".
+
+    With ``save`` the file is also kept in the media store (the database when DATABASE_URL is set),
+    so every file a record points to is stored. Paths outside the media folders keep the old
+    project-relative form.
+    """
+    from app.storage.media_store import MEDIA_FOLDERS, media_store
+
+    path = Path(path)
+    folder = path.parent.name
+    if folder not in MEDIA_FOLDERS or not _SAFE_NAME_RE.match(path.name):
+        return to_project_relative(path)
+    key = f"{folder}/{path.name}"
+    if save:
+        media_store().save(path, key)
+    return key
+
+
+def resolve_media(key: str, allowed_dirs: list[Path]) -> Path:
+    """The local path of a stored media key, inside ``allowed_dirs``; fetched from the store if missing.
+
+    Raises UnsafePathError for keys outside the allowed media folders. The file may still be absent
+    (deleted or expired): callers check ``is_file()`` or handle the read error, as before.
+    """
+    from app.storage.media_store import MEDIA_FOLDERS, media_store
+
+    normalized = key.replace("\\", "/")
+    folder, _, name = normalized.partition("/")
+    if folder in MEDIA_FOLDERS and name and "/" not in name:
+        for allowed in allowed_dirs:
+            if allowed.name == folder:
+                path = safe_join(allowed, name)
+                if path.is_file():
+                    try:  # mark the copy as used, so the work-file cleanup keeps it while it is needed
+                        os.utime(path, None)
+                    except OSError:
+                        pass
+                else:
+                    media_store().fetch(f"{folder}/{name}", path)
+                return path
+        raise UnsafePathError("Stored path is outside the allowed media directories")
+    return resolve_project_path(key, allowed_dirs)
 
 
 def _is_public_ip(ip: str) -> bool:

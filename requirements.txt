@@ -12,6 +12,12 @@ httpx
 pillow
 filelock
 
+# PostgreSQL storage (DATABASE_URL)
+psycopg[binary]>=3.2
+# Meaning-based similarity and search with DATABASE_URL (EmbeddingGemma; installs PyTorch).
+# Optional: without it the app uses word matching only.
+sentence-transformers>=5.0
+
 # Optional: local LLMs via Ollama (LLM_PROVIDER=ollama)
 # ollama
 

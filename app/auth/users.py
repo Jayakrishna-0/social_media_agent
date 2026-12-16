@@ -98,6 +98,8 @@ def load_session_secret(settings: Settings) -> bytes:
     """SESSION_SECRET, else a random one generated once and kept in data/.session_secret."""
     if settings.session_secret and settings.session_secret.get_secret_value().strip():
         return settings.session_secret.get_secret_value().encode()
+    if settings.uses_database:  # with PostgreSQL nothing is written into the project folder
+        raise RuntimeError("SESSION_SECRET must be set in .env when DATABASE_URL is used")
     path = Path(settings.data_dir) / ".session_secret"
     if not path.exists():
         path.write_text(secrets.token_hex(32), encoding="utf-8")
