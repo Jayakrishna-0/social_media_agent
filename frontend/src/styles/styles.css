@@ -1980,3 +1980,32 @@ html[data-theme="dark"] .dash-fix { color: #f87171; }
 .publish-row .btn { width: 100%; justify-content: center; }
 .publish-row .btn-sm { width: auto; padding-inline: 18px; }
 @media (max-width: 640px) { .draft-when .row-2, .publish-row { grid-template-columns: 1fr; } .publish-row .btn-sm { width: 100%; } }
+
+/* Create > Image: two equal options per row */
+.choice-grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.choice-grid-2 .choice { display: flex; align-items: center; min-height: 72px; box-sizing: border-box; }
+.choice-grid-2 .choice > span { width: 100%; }
+
+/* Create > Video: three equal, centred options */
+.choice-grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 720px) { .choice-grid-3 { grid-template-columns: minmax(0, 1fr); } }
+.choice-grid-3 .choice { display: flex; align-items: center; justify-content: center; min-height: 84px; box-sizing: border-box; text-align: center; }
+.choice-grid-3 .choice > span { width: 100%; align-items: center; text-align: center; }
+.choice-grid-2 .choice { justify-content: center; text-align: center; }
+.choice-grid-2 .choice > span { align-items: center; text-align: center; }
+
+/* Sidebar buttons: equal height, icon centred on the two text lines, even padding on both sides */
+@media (min-width: 901px) {
+  .nav a { align-items: center; gap: 12px; min-height: 56px; padding: 8px 16px; box-sizing: border-box; }
+  .nav a svg { margin-top: 0; }
+  .nav-text { flex: 1; gap: 1px; }
+  .nav-text strong, .nav-text small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .nav-text small { font-size: 12.5px; }
+}
+
+/* Sidebar: show the full description (no "..."); a long one wraps onto a second line */
+@media (min-width: 901px) {
+  .nav a { padding: 8px 12px; min-height: 58px; }
+  .nav-text strong, .nav-text small { white-space: normal; overflow: visible; text-overflow: clip; }
+  .nav-text small { font-size: 12.5px; line-height: 16px; }
+}

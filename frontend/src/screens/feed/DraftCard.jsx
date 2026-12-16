@@ -3,7 +3,7 @@ import { api } from "../../api.js";
 import { useToast } from "../../components/Toast.jsx";
 import { ChannelPreview } from "../../components/Preview.jsx";
 import { PREVIEW_ORDER } from "../../lib/imageFormats.js";
-import { PLATFORMS, PlatformBadge } from "../../components/Logos.jsx";
+import { PLATFORMS } from "../../components/Logos.jsx";
 import { useSession } from "../../session.jsx";
 import { RECURRENCES, pillarOf, toIstInput, whenLabel } from "../../lib/format.js";
 
@@ -48,7 +48,6 @@ export default function DraftCard({ record: r, channels = [], onReplace, onLeave
     <div className="draft-head">
       <div><span className="mention-inline">@{brand ? brand.name : "brand"}</span> <span className="feed-topic">{`· ${pillarOf(r)}`}</span></div>
       <span className="when">{r.planned_for ? <>Planned for <strong>{whenLabel(r.planned_for)}</strong></> : null}</span>
-      <span className="mini-badges">{(r.platforms || []).map((p) => <PlatformBadge key={p} platform={p} />)}</span>
     </div>
   );
 

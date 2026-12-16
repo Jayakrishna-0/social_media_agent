@@ -25,14 +25,12 @@ const CHANNELS = [
 const IMAGE_AI = [
   ["poster", "Ad creative", "An eye-catching ad with a bold headline and your offer"],
   ["illustration", "Illustration", "A picture without text"],
-  ["infographic", "Infographic", "A structured visual with a title and key points"],
-  ["carousel", "Carousel", "3 to 5 slides in one design"],
 ];
 const IMAGE_OWN = [
   ["upload", "Upload my own", "PNG, JPEG, WebP or GIF"],
   ["none", "No image", "Text only"],
 ];
-const IMAGE_KIND = { poster: "ad creative", illustration: "illustration", infographic: "infographic", carousel: "carousel", none: "none", upload: "image" };
+const IMAGE_KIND = { poster: "ad creative", illustration: "illustration", none: "none", upload: "image" };
 
 const VIDEO_STYLES = [
   ["social", "Social clip: Claude picks the format"],
@@ -220,7 +218,7 @@ export default function Create() {
 
   const platforms = CHANNELS.map((c) => c[0]).filter((p) => f.platforms[p]);
   const draftPlatforms = PREVIEW_ORDER.filter((p) => f.platforms[p]);
-  const video = f.video_choice === "generate";
+  const video = f.video_choice !== "none";
   const upload = f.image_choice === "upload";
 
   // The file's preview (in the upload box and in the draft preview)
@@ -291,7 +289,7 @@ export default function Create() {
       emoji_level: val("emoji_level") || "minimal",
       include_hashtags: f.include_hashtags,
       image_mode: choice === "none" ? "none" : choice === "upload" ? "reuse_uploaded" : "generate",
-      image_style: { illustration: "illustration", infographic: "infographic", carousel: "carousel" }[choice] || "poster",
+      image_style: { illustration: "illustration" }[choice] || "poster",
       use_script_verbatim: source === "script" && f.verbatim,
     };
     if (video) {
@@ -441,14 +439,14 @@ export default function Create() {
           <div className="card" id="image-card">
             <div className="card-head"><span className="step-no">3</span><h2>Image</h2></div>
             <p className="group-label">Made by AI</p>
-            <div className="choice-grid" role="radiogroup" aria-label="Image made by AI">
+            <div className="choice-grid choice-grid-2" role="radiogroup" aria-label="Image made by AI">
               {IMAGE_AI.map(([value, title, desc]) => (
                 <label key={value} className="choice"><input {...radio("image_choice", value)} />
                   <span><strong>{title}</strong><small>{desc}</small></span></label>
               ))}
             </div>
             <p className="group-label">Or use your own</p>
-            <div className="choice-grid" role="radiogroup" aria-label="Your own image or none">
+            <div className="choice-grid choice-grid-2" role="radiogroup" aria-label="Your own image or none">
               {IMAGE_OWN.map(([value, title, desc]) => (
                 <label key={value} className="choice"><input {...radio("image_choice", value)} />
                   <span><strong>{title}</strong><small>{desc}</small></span></label>
@@ -483,11 +481,13 @@ export default function Create() {
           {/* 4. Video */}
           <div className="card">
             <div className="card-head"><span className="step-no">4</span><h2>Video <em className="muted">(optional)</em></h2></div>
-            <div className="choice-grid choice-grid-fit" role="radiogroup" aria-label="Video">
+            <div className="choice-grid choice-grid-3" role="radiogroup" aria-label="Video">
               <label className="choice"><input {...radio("video_choice", "none")} />
-                <span><strong>No video</strong><small>Text and image only (OpenAI)</small></span></label>
+                <span><strong>Post</strong><small>Text and image only (OpenAI)</small></span></label>
               <label className="choice"><input {...radio("video_choice", "generate")} />
                 <span><strong>Generate video</strong><small>Motion graphics made by Claude Code on this PC</small></span></label>
+              <label className="choice"><input {...radio("video_choice", "post_video")} />
+                <span><strong>Post + Video</strong><small>The post with its image, and a video with it</small></span></label>
             </div>
             {video && (
               <div id="video-box">
@@ -510,17 +510,6 @@ export default function Create() {
                 </label>
                 <p className="hint">Sound effects are off unless you tick the box. The voice-over is made by Google Gemini, or by a free Microsoft voice when Gemini is unavailable; nothing runs on this PC.</p>
                 <p className="hint">Takes 3 to 6 minutes and uses Claude credits. With “Let me review it first” on, you see the video before anything is posted.</p>
-                {f.image_choice !== "none" && (
-                  <fieldset className="field media-mix" id="media-mix">
-                    <legend>With an image too <em>(LinkedIn and X allow one per post)</em></legend>
-                    <div className="choice-grid choice-grid-fit" role="radiogroup" aria-label="Image and video">
-                      {MEDIA_MIX.map(([value, title, desc]) => (
-                        <label key={value} className="choice"><input {...radio("media_mix", value)} />
-                          <span><strong>{title}</strong><small>{desc}</small></span></label>
-                      ))}
-                    </div>
-                  </fieldset>
-                )}
               </div>
             )}
             <p className="hint">You can also add a video later: open any post and press <strong>Generate video</strong>.</p>

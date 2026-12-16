@@ -132,29 +132,36 @@ function GroupRow({ g }) {
   );
 }
 
+// The last answers are kept, so coming back to this page shows them at once and refreshes quietly behind them.
+const cache = { statuses: null, groups: null };
+
 export default function Connections() {
   const alive = useRef(true);
-  const [statuses, setStatuses] = useState(null);
+  const [statuses, setStatuses] = useState(cache.statuses);
   const [error, setError] = useState("");
-  const [groups, setGroups] = useState({ loading: true, refresh: false, message: "", list: [], version: 0 });
-  const [groupsBusy, setGroupsBusy] = useState(true);
+  const [groups, setGroups] = useState(cache.groups || { loading: true, refresh: false, message: "", list: [], version: 0 });
+  const [groupsBusy, setGroupsBusy] = useState(!cache.groups);
 
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
   // refresh=false may be answered from the server's short per-user cache (cheap page loads).
   const loadConnections = async (refresh = false) => {
-    setStatuses(null); setError("");
-    loadGroups(false);
+    if (refresh === true || !cache.statuses) setStatuses(null);
+    setError("");
+    loadGroups(refresh === true ? false : null);
     try {
       const result = await api(`/api/connectors/status${refresh === true ? "?refresh=true" : ""}`);
+      cache.statuses = result;
       if (alive.current) setStatuses(result);
     } catch (err) {
       if (alive.current) setError(err.message);
     }
   };
 
-  const loadGroups = async (refresh) => {
-    setGroups((g) => ({ ...g, loading: true, refresh, message: "", list: [] }));
+  const loadGroups = async (want) => {
+    const quiet = want === null && cache.groups; // a revisit: keep showing the saved list while it refreshes
+    const refresh = want === true;
+    if (!quiet) setGroups((g) => ({ ...g, loading: true, refresh, message: "", list: [] }));
     setGroupsBusy(true);
     try {
       const result = await api(`/api/whatsapp/groups?refresh=${refresh}`);
@@ -162,7 +169,7 @@ export default function Connections() {
       const message = result.groups.length ? "" : (result.message || (result.supported
         ? "No groups found yet. Click “Find groups”."
         : "Your WhatsApp connection does not support groups."));
-      setGroups((g) => ({ loading: false, refresh, message, list: result.groups, version: g.version + 1 }));
+      setGroups((g) => { const next = { loading: false, refresh, message, list: result.groups, version: g.version + 1 }; cache.groups = next; return next; });
     } catch (err) {
       if (alive.current) setGroups((g) => ({ loading: false, refresh, message: err.message, list: [], version: g.version + 1 }));
     } finally {
