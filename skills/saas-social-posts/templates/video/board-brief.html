@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>F3 use-case story</title>
+<link rel="stylesheet" href="lib/base.css">
+<link rel="stylesheet" href="kit.css">
+<style>
+  :root { --accent: #4f46e5; --accent-2: #818cf8; --accent-soft: #eef0ff; --ink: #0f172a; --ink-2: #64748b; --paper: #f8f9fc; }
+  .brief .k-win { width: 76em; }
+  .k-doc .k-line.w60 { width: 60%; } .k-doc .k-line.w80 { width: 80%; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<!-- With narration: <script src="vo.js"></script> here, before lib/mg.js -->
+<script src="lib/gsap.min.js"></script>
+<script src="lib/mg.js"></script>
+<script src="kit.js"></script>
+<script>
+/* F3 use-case story, ~25 s at 1920x1080: macro prompt typing the request -> sources -> result -> a big action button
+   -> a confirmation bubble -> end line "Your next {thing}," -> logo. Hard cuts. One job, done end to end.
+   With narration: ["prompt", 4.6, "l1"], ["sources", 4.2, "l2"], ... (lines over the story scenes, not the logo). */
+MG.init({ width: 1920, height: 1080, bg: "paper" });
+
+const T = plan([
+  ["prompt", 4.6], ["sources", 4.2], ["result", 4.8], ["action", 3.4], ["confirm", 2.8], ["end", 2.6], ["logo", 2.0],
+]);
+
+scene("prompt", T.prompt.start, T.prompt.dur, "paper", (S) => {         // macro: the prompt fills the frame
+  const box = S.add(promptBox({ placeholder: "Ask anything…" }));
+  const wide = MG.W > MG.H;                                             // tall/square: the box is already full width
+  S.push({ from: wide ? 1.12 : 1, to: wide ? 1.2 : 1.05 });
+  S.rise(box, 0.05, { y: 40 });
+  const sent = typePrompt(S, box, "Draft the Q3 board brief from this quarter's numbers", 0.4, { cps: 24 });
+  S.track("sfx/typing.wav", 0.4, { gain: 0.3 });
+  S.track("sfx/click.wav", sent - 0.15, { gain: 0.45 });
+});
+
+scene("sources", T.sources.start, T.sources.dur, "paper", (S) => {
+  S.el.classList.add("brief");
+  const steps = workflowSteps([
+    { icon: "google-drive", label: "Q3 financials", detail: "Google Drive" },
+    { icon: "salesforce", label: "Pipeline report", detail: "Salesforce" },
+    { icon: "notion", label: "Product roadmap", detail: "Notion" },
+    { icon: "gmail", label: "CEO notes", detail: "Gmail" },
+  ]);
+  S.add(MG.h("div.kicker", "Reading sources"));
+  S.add(steps);
+  S.rise(".kicker", 0.05);
+  runSteps(S, steps, 0.3, 0.7);
+  [0.3, 1.0, 1.7, 2.4].forEach((t) => S.track("sfx/pop.wav", t + 0.6, { gain: 0.3 }));
+});
+
+scene("result", T.result.start, T.result.dur, "paper", (S) => {
+  S.el.classList.add("brief");
+  const doc = MG.h("div.k-doc",
+    MG.h("h3", "Q3 board brief"),
+    MG.h("div.k-sec", "Highlights"), MG.h("div.k-line"), MG.h("div.k-line.w80"),
+    MG.h("div.k-sec", "Risks"), MG.h("div.k-line"), MG.h("div.k-line.w60"),
+    MG.h("div.k-sec", "Asks"), MG.h("div.k-line.w80"));
+  const win = S.add(appWindow({ app: "Acme", icon: "google-drive", title: "Draft", right: "4 sources", body: doc }));
+  S.rise(win, 0.05, { y: 60 });
+  S.from(doc.querySelectorAll(".k-line"), { scaleX: 0, transformOrigin: "0 50%", duration: 0.5, stagger: 0.12 }, 0.5);
+  S.rise(doc.querySelectorAll(".k-sec"), 0.4, { stagger: 0.25, y: 14 });
+  S.track("sfx/chime.wav", 1.6, { gain: 0.3 });
+});
+
+scene("action", T.action.start, T.action.dur, "paper", (S) => {
+  const btn = S.add(actionButton("Send to the board"));
+  S.pop(btn, 0.1, { from: 0.8 });
+  S.cursor([[78, 85, 0.3], [56, 52, 1.2]], { tag: "You", clicks: [1.5] });
+  press(S, btn, 1.5);
+  S.track("sfx/click.wav", 1.5, { gain: 0.5 });
+});
+
+scene("confirm", T.confirm.start, T.confirm.dur, "paper", (S) => {
+  const ok = S.add(confirmBubble("Shared with the board"));
+  S.pop(ok, 0.1);
+  S.track("sfx/chime.wav", 0.15, { gain: 0.35 });
+});
+
+scene("end", T.end.start, T.end.dur, "paper", (S) => endLine(S, { lead: "Your next board brief,", tail: '<span class="grad">already drafted.</span>' }));
+scene("logo", T.logo.start, T.logo.dur, "paper", (S) => {
+  lockup(S, { name: "Acme", url: "acme.example" });
+  S.track("sfx/impact.wav", 0.05, { gain: 0.4 });
+});
+
+[T.sources.start, T.end.start].forEach((t) => MG.track("sfx/whoosh_soft.wav", Math.max(0, t - 0.08), { gain: 0.3 }));
+MG.track("sfx/riser.wav", Math.max(0, T.logo.start - 1.8), { gain: 0.25 });
+</script>
+</body>
+</html>

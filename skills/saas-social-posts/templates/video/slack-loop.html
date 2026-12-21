@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>F2 micro-loop</title>
+<link rel="stylesheet" href="lib/base.css">
+<link rel="stylesheet" href="kit.css">
+<style>
+  :root { --accent: #4f46e5; --accent-2: #818cf8; --accent-soft: #eef0ff; --ink: #0f172a; --ink-2: #64748b; --paper: #f8f9fc; }
+  .loop .k-win { width: 100%; }
+  .loop .k-body { min-height: 46em; align-content: start; }
+  .loop .k-bub .k-file { margin-top: .6em; font-size: .43em; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<script src="lib/gsap.min.js"></script>
+<script src="lib/mg.js"></script>
+<script src="kit.js"></script>
+<script>
+/* F2 micro-loop, 8 s at 1080x1080: ONE scene, one interaction. The camera punches in on the action and back out,
+   and the last frame is identical to the first, so the clip loops seamlessly.
+   Rules: nothing animates IN at t=0 (frame 0 is the resting state); everything that appears later is gone again
+   by ~7.6 s; check with preview times "0.05,4,7.95". Keep the first and last 0.3 s free of sound effects. */
+MG.init({ width: 1080, height: 1080, bg: "paper" });
+
+scene("loop", 0, 8, "paper", (S) => {
+  S.el.classList.add("loop");
+  const ask = chat([{ who: "bot", name: "Maya", text: "Anyone have the latest pricing deck?" }]);
+  const reply = chat([{ who: "bot", name: "Acme AI", icon: "slack", html: "Here's the current one:" }]);
+  reply.querySelector(".k-bub").appendChild(fileChip({ icon: "google-drive", name: "Pricing deck.pdf", meta: "Updated yesterday" }));
+  const body = MG.h("div.stack", ask, reply);
+  S.add(appWindow({ app: "Slack", icon: "slack", title: "#sales", body }));   // already on screen at t=0
+
+  playChat(S, reply, 1.0);                                       // the one interaction
+  S.track("sfx/pop.wav", 1.0, { gain: 0.4 });
+  S.punch({ t: 2.3, scale: 1.45, x: 42, y: 66, dur: 0.6, hold: 1.8 });   // in on the file, then back out (ends ~5.3 s)
+  S.track("sfx/whoosh_soft.wav", 2.25, { gain: 0.3 });
+  S.out(reply, 6.9, { dur: 0.6 });                               // reset: back to the frame-0 state
+});
+</script>
+</body>
+</html>

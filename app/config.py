@@ -102,7 +102,10 @@ class Settings(BaseSettings):
 
     # --- Claude Code (local CLI, used for videos) ----------------------------
     claude_code_model: str = "claude-sonnet-5-5"
-    claude_code_cli_path: Optional[str] = None  # default: `claude` found on PATH
+    claude_code_cli_path: Optional[str] = None  # default: `claude` found on PATH, else the CLI bundled with the SDK
+    # Used by the Claude Code sessions only when Claude Code is not logged in on this machine (e.g. a server):
+    # a logged-in Claude Code keeps using its own login, so a local PC is not billed through this key.
+    anthropic_api_key: Optional[SecretStr] = None
     claude_code_timeout_seconds: float = 180.0
     # Largest single message the Claude Code CLI may send back. The SDK default (1 MB) is too small
     # when it reads a screenshot or image (sent base64), which killed the whole video session.
@@ -116,9 +119,11 @@ class Settings(BaseSettings):
     video_max_budget_usd: float = 5.0  # the Claude Code session stops above this
     video_timeout_seconds: float = 2400.0  # whole session, renders included
     video_fps: int = 30
-    film_skill_dir: Path = Path.home() / ".claude" / "skills" / "saas-launch-motion"
+    # The video skills ship with the project (skills/), so a server gets them with the code.
+    # FILM_SKILL_DIR / SOCIAL_SKILL_DIR in .env can point elsewhere. Run `npm install` in skills/saas-launch-motion/engine.
+    film_skill_dir: Path = PROJECT_ROOT / "skills" / "saas-launch-motion"
     # X / LinkedIn clip formats (capability drop, micro-loop, use-case story) on the same engine
-    social_skill_dir: Path = Path.home() / ".claude" / "skills" / "saas-social-posts"
+    social_skill_dir: Path = PROJECT_ROOT / "skills" / "saas-social-posts"
     video_style: str = "social"  # default style: social | capability_drop | micro_loop | use_case | launch
     video_brand_font: str = "dm-sans"  # @fontsource-variable/<name>; blank = the template font
     brand_dir: Path = PROJECT_ROOT / "config"  # brand.md + approved_claims.md, added to the video prompt

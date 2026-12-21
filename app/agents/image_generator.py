@@ -26,8 +26,10 @@ from app.utils.image_models import ImageChoiceError
 from app.tools.website_tools import fetch_logo
 from app.utils.file_handler import UnsafePathError, media_key, resolve_media
 from app.utils.logger import get_logger
-from app.utils.aspects import native_size
-from app.utils.media_handler import CORNERS, InvalidImageError, add_logo, cover_to_size, ensure_size, inspect_image_bytes
+from app.utils.aspects import base_size, native_size
+from app.utils.media_handler import (
+    CORNERS, InvalidImageError, add_logo, cover_to_size, ensure_size, fit_to_size, inspect_image_bytes,
+)
 from app.utils.retry_handler import PermanentError, retry_async
 
 log = get_logger(__name__)
@@ -436,23 +438,31 @@ class ImageGeneratorAgent(SocialAgent):
         )
 
     async def _render_all(self, data: ImageInput, prompt: ImagePrompt, texts, logo, corner, poster: bool, provider: ImageProvider) -> dict:
-        """One image per distinct size, all from the same plan: {size: (path, info, final_prompt, warnings)}.
+        """ONE drawn picture for the post, fitted to every other channel shape: {size: (path, info, final_prompt, warnings)}.
 
-        The first size is the main image and must succeed; when another shape fails the main image is reused for it.
+        The square is drawn when any channel uses it (the default for all of them), otherwise the first channel's shape.
+        Other shapes get the whole picture centred on a blurred fill (fit_to_size), so no text is ever cropped and only
+        one image call (plus its spelling check) is spent however many channels the post has. The main size comes first.
         """
         sizes = list(dict.fromkeys(data.sizes.values())) or [self.settings.image_size]
-        results = await asyncio.gather(
-            *(self._render(prompt, texts, logo, corner, poster, data, size, provider) for size in sizes), return_exceptions=True
-        )
-        if isinstance(results[0], BaseException):
-            raise results[0]
-        rendered: dict = {}
-        for size, result in zip(sizes, results):
-            if isinstance(result, BaseException):
-                log.warning("Image for %s failed (%s); using the main image for it", size, result)
-                result = (*results[0][:3], [*results[0][3], f"The {size} image could not be made; the main image is used for it."])
-            rendered[size] = result
+        main = base_size(sizes)
+        path, info, final_prompt, warnings = await self._render(prompt, texts, logo, corner, poster, data, main, provider)
+        rendered: dict = {main: (path, info, final_prompt, warnings)}
+        others = [s for s in sizes if s != main]
+        if others:
+            raw = path.read_bytes()
+            for size in others:
+                rendered[size] = (*self._fit_copy(raw, size, main, path, info), final_prompt, warnings)
         return rendered
+
+    def _fit_copy(self, raw: bytes, size: str, main: str, path, info):
+        """The main picture fitted whole to another shape and stored; the main picture itself when fitting fails."""
+        try:
+            width, height = (int(v) for v in size.lower().split("x"))
+            return store_generated_image(fit_to_size(raw, width, height), self.settings.generated_images_dir)
+        except Exception as exc:  # that channel then uses the main picture as it is
+            log.warning("Could not fit the %s picture to %s: %s", main, size, exc)
+            return path, info
 
     async def _render(self, prompt: ImagePrompt, texts, logo, corner, poster: bool, data: ImageInput, size: str, provider: ImageProvider):
         final_prompt = final_image_prompt(
@@ -602,8 +612,8 @@ class ImageGeneratorAgent(SocialAgent):
     ) -> ImageResult:
         """Change the existing pictures as the user instructs: {size: current image path} -> new pictures.
 
-        The image model edits each platform's picture (same shape in, same shape out); nothing is regenerated
-        from scratch, so the rest of the design stays. The provider's own edit endpoint does the work; when the chosen
+        The image model edits the main picture (the square when a channel uses it) and the other shapes are fitted
+        from the edited result; nothing is regenerated from scratch, so the rest of the design stays. The provider's own edit endpoint does the work; when the chosen
         model has none this raises ImageEditUnsupported (it never redraws the picture instead).
         """
         provider = self.provider_for(selection)
@@ -616,15 +626,19 @@ class ImageGeneratorAgent(SocialAgent):
             "unchanged. Do not add watermarks, signatures or extra text unless asked. Instruction: " + instruction.strip()
         )
 
-        async def one(size: str, path: str):
-            width, height = (int(v) for v in size.lower().split("x"))
-            source = resolve_media(path, [self.settings.generated_images_dir, self.settings.upload_dir]).read_bytes()
-            asked = native_size(width, height)
-            raw = await retry_async(lambda: provider.edit_image(source, prompt, asked), self.policy, label="image edit")
-            return size, store_generated_image(ensure_size(raw, width, height), self.settings.generated_images_dir)
-
+        # Only the main picture is edited (one image call); the other shapes are fitted from the result, as when drawing.
+        main = base_size(sources)
+        width, height = (int(v) for v in main.lower().split("x"))
+        asked = native_size(width, height)
         try:
-            done = dict(await asyncio.gather(*(one(size, path) for size, path in sources.items())))
+            source = resolve_media(sources[main], [self.settings.generated_images_dir, self.settings.upload_dir]).read_bytes()
+            raw = await retry_async(lambda: provider.edit_image(source, prompt, asked), self.policy, label="image edit")
+            main_path, main_info = store_generated_image(ensure_size(raw, width, height), self.settings.generated_images_dir)
+            done = {main: (main_path, main_info)}
+            edited = main_path.read_bytes()
+            for size in sources:
+                if size != main:
+                    done[size] = self._fit_copy(edited, size, main, main_path, main_info)
         except (ImageEditUnsupported, UnsafePathError):
             raise
         except Exception as exc:

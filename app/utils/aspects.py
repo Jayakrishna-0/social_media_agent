@@ -9,14 +9,18 @@ from typing import Iterable, Optional
 
 DEFAULT_FORMAT = "default"
 
+# Every channel defaults to the same 1080x1080 square, so one drawn picture serves all of them. The other shapes
+# stay available; the image generator still draws only one picture and fits it to them (see image_generator).
+SQUARE_SIZE = "1080x1080"
+
 PLATFORM_IMAGE_CONFIG: dict[str, dict[str, dict]] = {
     "linkedin": {
-        "default": {"width": 1080, "height": 1350, "ratio": "4:5", "label": "Portrait post"},
-        "square": {"width": 1080, "height": 1080, "ratio": "1:1", "label": "Square post"},
+        "default": {"width": 1080, "height": 1080, "ratio": "1:1", "label": "Square post"},
+        "portrait": {"width": 1080, "height": 1350, "ratio": "4:5", "label": "Portrait post"},
     },
     "instagram": {
-        "default": {"width": 1080, "height": 1350, "ratio": "4:5", "label": "Feed portrait"},
-        "square": {"width": 1080, "height": 1080, "ratio": "1:1", "label": "Feed square"},
+        "default": {"width": 1080, "height": 1080, "ratio": "1:1", "label": "Feed square"},
+        "portrait": {"width": 1080, "height": 1350, "ratio": "4:5", "label": "Feed portrait"},
         "story": {"width": 1080, "height": 1920, "ratio": "9:16", "label": "Story / Reel"},
     },
     "whatsapp": {
@@ -24,11 +28,13 @@ PLATFORM_IMAGE_CONFIG: dict[str, dict[str, dict]] = {
         "status": {"width": 1080, "height": 1920, "ratio": "9:16", "label": "Status"},
     },
     "twitter": {
-        "default": {"width": 1600, "height": 900, "ratio": "16:9", "label": "Landscape post"},
-        "square": {"width": 1080, "height": 1080, "ratio": "1:1", "label": "Square post"},
+        "default": {"width": 1080, "height": 1080, "ratio": "1:1", "label": "Square post"},
+        "landscape": {"width": 1600, "height": 900, "ratio": "16:9", "label": "Landscape post"},
     },
 }
 PLATFORM_ALIASES = {"x": "twitter"}
+# Posts and schedules saved before square became the default stored "square"; it is the default now.
+FORMAT_ALIASES = {"square": DEFAULT_FORMAT}
 
 
 class UnknownImageFormatError(ValueError):
@@ -48,6 +54,7 @@ def resolve_format(platform: str, image_format: Optional[str] = None) -> dict:
     """The preset for a platform and format (default when none is given); raises UnknownImageFormatError."""
     key = normalize_platform(platform)
     name = (image_format or DEFAULT_FORMAT).lower().strip()
+    name = FORMAT_ALIASES.get(name, name)
     formats = PLATFORM_IMAGE_CONFIG[key]
     if name not in formats:
         raise UnknownImageFormatError(
@@ -77,6 +84,17 @@ def sizes_for(platforms: Iterable[str], formats: Optional[dict[str, str]] = None
             continue
         out[preset["platform"]] = f"{preset['width']}x{preset['height']}"
     return out
+
+
+def base_size(sizes: Iterable[str]) -> Optional[str]:
+    """The one size actually drawn for a post: the square when any channel uses it, otherwise the first channel's.
+
+    Every other size is made from this picture by fitting it (whole, with a blurred fill), never by cropping.
+    """
+    sizes = list(dict.fromkeys(sizes))
+    if not sizes:
+        return None
+    return SQUARE_SIZE if SQUARE_SIZE in sizes else sizes[0]
 
 
 def native_size(width: int, height: int) -> str:

@@ -25,6 +25,7 @@ logs/*
 generated_videos/
 video_runs/
 renderer/node_modules/
+skills/**/node_modules/
 
 # Private runtime data (recreated empty on start)
 data/*.json

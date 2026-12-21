@@ -1,0 +1,99 @@
+/* kit.css — saas-social-posts video kit (rebuilt 2026-12-01). Link after lib/base.css; sized in em like the engine.
+   Social clips are punchier than launch films: bigger type, hard cuts, accent caption cards, UI in app windows. */
+.k-scene .cam { gap: 4em; }
+
+/* ---------- Title + caption cards ---------- */
+.k-kicker { display: inline-flex; align-items: center; gap: .6em; padding: .5em 1.1em; border-radius: 99em; font-size: 2.2em; font-weight: 800; letter-spacing: .02em;
+  background: color-mix(in srgb, currentColor 10%, transparent); box-shadow: 0 0 0 1px color-mix(in srgb, currentColor 22%, transparent); }
+.k-title { font-family: var(--hl-font); font-weight: 800; font-size: 11em; line-height: 1.02; letter-spacing: -.05em; text-wrap: balance; max-width: 13em; }
+.ar-square .k-title, .ar-tall .k-title { font-size: 10.5em; max-width: 8em; }
+.k-caption-scene .cam { padding: var(--safe) calc(var(--safe) * 1.4); }
+.k-caption { font-family: var(--hl-font); font-weight: 800; font-size: 9.4em; line-height: 1.04; letter-spacing: -.045em; text-wrap: balance; max-width: 13em; }
+.ar-square .k-caption, .ar-tall .k-caption { font-size: 9em; max-width: 8em; }
+.bg-brand .k-caption .grad-host .wi, .bg-brand .k-title .grad-host .wi { background: none; color: color-mix(in srgb, var(--accent-2) 35%, #fff); -webkit-background-clip: border-box; background-clip: border-box; }
+
+/* ---------- End line + lockup ---------- */
+.k-endline { display: grid; gap: .1em; font-family: var(--hl-font); font-weight: 800; letter-spacing: -.05em; line-height: 1.04; }
+.k-endline .k-lead { font-size: 9.6em; color: var(--ink-2); }
+.k-endline .k-tail { font-size: 9.6em; }
+.bg-dark .k-endline .k-lead, .bg-ink .k-endline .k-lead, .bg-brand .k-endline .k-lead { color: rgba(255,255,255,.6); }
+.ar-square .k-endline .k-lead, .ar-square .k-endline .k-tail, .ar-tall .k-endline .k-lead, .ar-tall .k-endline .k-tail { font-size: 8.6em; }
+.k-logo { height: 15em; width: auto; max-width: 80%; object-fit: contain; }
+.k-wordmark { font-family: var(--hl-font); font-weight: 800; font-size: 13em; letter-spacing: -.055em; line-height: 1; }
+.k-tagline { font-size: 3.2em; font-weight: 600; color: var(--ink-2); }
+.k-url { font-size: 2.6em; font-weight: 700; color: var(--ink-2); padding: .55em 1.1em; border-radius: 99em; background: #fff; box-shadow: 0 0 0 1px var(--line), var(--shadow); }
+.bg-dark .k-tagline, .bg-ink .k-tagline { color: rgba(255,255,255,.72); }
+
+/* ---------- App window ---------- */
+.k-win { width: 92em; max-width: 100%; border-radius: 2.4em; background: #fff; overflow: hidden; text-align: left; color: var(--ink);
+  box-shadow: 0 0 0 1px var(--line), var(--shadow-lg); }
+.ar-square .k-win, .ar-tall .k-win { width: 100%; }
+.k-bar { display: flex; align-items: center; gap: .8em; height: 5.4em; padding: 0 2em; background: #f5f6f9; border-bottom: 1px solid var(--line); }
+.k-bar > i { width: 1.2em; height: 1.2em; border-radius: 50%; background: #e2e4ea; }
+.k-bar > i:nth-child(1) { background: #ff5f57; } .k-bar > i:nth-child(2) { background: #febc2e; } .k-bar > i:nth-child(3) { background: #28c840; }
+.k-app { display: flex; align-items: center; gap: .6em; margin-left: 1.2em; font-size: 2em; }
+.k-app img { width: 1.3em; height: 1.3em; object-fit: contain; }
+.k-app span { color: var(--ink-2); font-weight: 500; } .k-app b + span::before { content: "·"; margin: 0 .5em 0 .1em; color: var(--ink-2); }
+.k-right { margin-left: auto; font-size: 1.8em; color: var(--ink-2); font-weight: 600; }
+.k-body { padding: 3em; display: grid; gap: 2em; }
+
+/* ---------- Prompt ---------- */
+.k-prompt { display: flex; align-items: center; gap: 1.6em; width: 80em; max-width: 100%; min-height: 9em; padding: 1.4em 1.4em 1.4em 2.6em; border-radius: 2.8em; background: #fff; text-align: left;
+  box-shadow: 0 0 0 .25em color-mix(in srgb, var(--accent) 16%, transparent), var(--shadow-lg); color: var(--ink); }
+.k-prompt .orb { font-size: 1.1em; }
+.k-q { flex: 1; min-width: 0; font-size: 3em; font-weight: 500; line-height: 1.3; text-wrap: pretty; }
+.k-ph { color: #9aa1b1; }
+.k-send { width: 6.2em; height: 6.2em; border-radius: 1.8em; background: var(--accent); color: #fff; display: grid; place-items: center; flex: none;
+  box-shadow: 0 .8em 2.4em color-mix(in srgb, var(--accent) 45%, transparent); }
+.k-send b { font-size: 3em; }
+.ar-square .k-prompt, .ar-tall .k-prompt { width: 100%; } .ar-square .k-q, .ar-tall .k-q { font-size: 2.8em; }
+
+/* ---------- Workflow steps ---------- */
+.k-steps { display: grid; gap: 1.4em; width: 100%; text-align: left; }
+.cam > .k-steps { width: 72em; }
+.k-step { display: flex; align-items: center; gap: 1.6em; padding: 1.5em 2em; border-radius: 1.8em; background: #f8f9fc; border: 1px solid #eef0f5; }
+.k-step .k-ic { width: 4.4em; height: 4.4em; border-radius: 1.1em; background: #fff; box-shadow: 0 0 0 1px var(--line); display: grid; place-items: center; flex: none; }
+.k-step .k-ic img { width: 58%; height: 58%; object-fit: contain; }
+.k-step .k-tx { flex: 1; min-width: 0; display: grid; gap: .2em; } .k-step .k-tx b { font-size: 2.3em; } .k-step .k-tx span { font-size: 1.8em; color: var(--ink-2); }
+.k-state { position: relative; width: 3.4em; height: 3.4em; flex: none; }
+.k-state i { position: absolute; inset: 0; border-radius: 50%; display: grid; place-items: center; font-style: normal; }
+.k-ring { border: .35em solid color-mix(in srgb, var(--accent) 25%, transparent); border-top-color: var(--accent); }
+.k-done { background: var(--ok); color: #fff; font-weight: 900; font-size: 1.7em; }
+.k-step.k-ok { background: color-mix(in srgb, var(--ok) 7%, #fff); border-color: color-mix(in srgb, var(--ok) 25%, transparent); }
+
+/* ---------- Chat ---------- */
+.k-chat { display: grid; gap: 1.8em; width: 100%; }
+.k-msg { display: flex; align-items: flex-end; gap: 1.2em; }
+.k-msg.k-me { justify-content: flex-end; }
+.k-av { width: 4.6em; height: 4.6em; border-radius: 1.2em; flex: none; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); font-weight: 800; font-size: 1em; }
+.k-av img { width: 62%; height: 62%; object-fit: contain; } .k-av span { font-size: 2.2em; }
+.k-bub { max-width: 70%; padding: 1.3em 1.8em; border-radius: 1.8em 1.8em 1.8em .5em; background: #f1f3f8; font-size: 2.3em; line-height: 1.4; }
+.k-bub .k-name { display: block; font-size: .78em; margin-bottom: .2em; color: var(--ink-2); }
+.k-me .k-bub { background: var(--accent); color: #fff; border-radius: 1.8em 1.8em .5em 1.8em; }
+
+/* ---------- Action, confirmation, file ---------- */
+.k-action { display: inline-flex; align-items: center; gap: 1.2em; height: 7.4em; padding: 0 1em 0 3em; border-radius: 2em; font-size: 1em; color: #fff;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 75%, #fff), var(--accent));
+  box-shadow: 0 0 0 1px rgba(255,255,255,.25) inset, 0 1.2em 3em color-mix(in srgb, var(--accent) 50%, transparent); }
+.k-action span { font-size: 3.2em; font-weight: 800; letter-spacing: -.02em; white-space: nowrap; }
+.k-action i { font-style: normal; width: 5.4em; height: 5.4em; border-radius: 1.4em; display: grid; place-items: center; background: rgba(255,255,255,.2); font-size: 1em; }
+.k-action i { font-size: 2.6em; width: 2.1em; height: 2.1em; border-radius: .55em; }
+.k-confirm { display: inline-flex; align-items: center; gap: 1em; padding: 1.1em 2em 1.1em 1.2em; border-radius: 99em; background: #fff; color: var(--ink);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ok) 30%, transparent), var(--shadow-lg); }
+.k-confirm i { width: 2.4em; height: 2.4em; border-radius: 50%; background: var(--ok); color: #fff; display: grid; place-items: center; font-style: normal; font-weight: 900; font-size: 1.4em; }
+.k-confirm span { font-size: 2.5em; font-weight: 700; white-space: nowrap; }
+.k-file { display: inline-flex; align-items: center; gap: 1.3em; padding: 1.2em 2em 1.2em 1.2em; border-radius: 1.6em; background: #fff; text-align: left;
+  box-shadow: 0 0 0 1px var(--line), var(--shadow); }
+.k-file .k-ic { width: 4.4em; height: 4.4em; border-radius: 1.1em; display: grid; place-items: center; background: var(--accent-soft); flex: none; }
+.k-file .k-ic img { width: 56%; height: 56%; object-fit: contain; }
+.k-file b { display: block; font-size: 2.2em; } .k-file span { display: block; font-size: 1.7em; color: var(--ink-2); margin-top: .15em; }
+
+/* the hero of a scene (a direct child of the camera) is shown big */
+.cam > .k-confirm { font-size: 2em; } .cam > .k-action { font-size: 1.7em; } .cam > .chips > .k-file { font-size: 1.35em; }
+
+/* ---------- Doc / result card ---------- */
+.k-doc { display: grid; gap: 1.4em; text-align: left; }
+.k-doc h3 { font-size: 3em; letter-spacing: -.03em; }
+.k-doc .k-line { height: 1.3em; border-radius: .65em; background: #eceef4; }
+.k-doc .k-sec { font-size: 1.9em; font-weight: 800; color: var(--accent); letter-spacing: .08em; text-transform: uppercase; margin-top: .6em; }
+.k-doc p { font-size: 2.1em; line-height: 1.45; color: #334155; }

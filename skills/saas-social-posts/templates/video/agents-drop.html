@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>F1 capability drop</title>
+<link rel="stylesheet" href="lib/base.css">
+<link rel="stylesheet" href="kit.css">
+<style>
+  :root { --accent: #4f46e5; --accent-2: #818cf8; --accent-soft: #eef0ff; --ink: #0f172a; --ink-2: #64748b; --paper: #f8f9fc; }
+  .demo .k-win { width: 84em; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<!-- With narration: <script src="vo.js"></script> here, before lib/mg.js -->
+<script src="lib/gsap.min.js"></script>
+<script src="lib/mg.js"></script>
+<script src="kit.js"></script>
+<script>
+/* F1 capability drop, ~24 s at 1920x1080: title 1.8 -> [caption 1.2 -> demo 4.8] x3 -> end line 2.3 -> logo 1.8. Hard cuts.
+   The product UI is plausible placeholder content; the captions carry the story.
+   With narration, give each DEMO scene its line id: ["demo1", 4.8, "l1"] (plan() stretches it and places MG.vo). */
+MG.init({ width: 1920, height: 1080, bg: "paper" });
+
+const T = plan([
+  ["title", 1.8], ["cap1", 1.2], ["demo1", 4.8], ["cap2", 1.2], ["demo2", 4.8],
+  ["cap3", 1.2], ["demo3", 4.8], ["end", 2.3], ["logo", 1.8],
+]);
+
+scene("title", T.title.start, T.title.dur, "brand", (S) => {
+  titleCard(S, { kicker: "New", text: 'Agents now <span class="grad">do the work</span>' });
+});
+
+scene("cap1", T.cap1.start, T.cap1.dur, "brand", (S) => captionCard(S, "Triage every ticket"));
+scene("demo1", T.demo1.start, T.demo1.dur, "paper", (S) => {
+  S.el.classList.add("demo");
+  const steps = workflowSteps([
+    { icon: "zendesk", label: "Read 24 new tickets", detail: "Support queue" },
+    { icon: "jira", label: "Linked 3 to known bugs", detail: "Engineering board" },
+    { icon: "slack", label: "Posted a summary", detail: "#support" },
+  ]);
+  const win = S.add(appWindow({ app: "Agent", icon: "zendesk", title: "Ticket triage", right: "Running", body: steps }));
+  S.rise(win, 0.05, { y: 60 });
+  const done = runSteps(S, steps, 0.5, 0.9);
+  S.punch({ t: done - 0.2, scale: 1.25, x: 50, y: 66, hold: 1.0, back: false });
+  [0.5, 1.4, 2.3].forEach((t) => S.track("sfx/pop.wav", t + 0.75, { gain: 0.35 }));
+});
+
+scene("cap2", T.cap2.start, T.cap2.dur, "brand", (S) => captionCard(S, "Prep every meeting"));
+scene("demo2", T.demo2.start, T.demo2.dur, "paper", (S) => {
+  const box = S.add(promptBox({ placeholder: "Ask the agent…" }));
+  const files = S.add(MG.h("div.chips",
+    fileChip({ icon: "salesforce", name: "Account history", meta: "Salesforce" }),
+    fileChip({ icon: "gmail", name: "Last 5 threads", meta: "Gmail" }),
+    fileChip({ icon: "google-drive", name: "Proposal v3", meta: "Drive" })));
+  S.rise(box, 0.05, { y: 50 });
+  const sent = typePrompt(S, box, "Brief me for the 2pm with Northwind", 0.35);
+  S.track("sfx/typing.wav", 0.35, { gain: 0.3 });
+  S.track("sfx/click.wav", sent - 0.15, { gain: 0.45 });
+  S.pop(files.children, sent + 0.15, { stagger: 0.15 });
+});
+
+scene("cap3", T.cap3.start, T.cap3.dur, "brand", (S) => captionCard(S, "Follow up for you"));
+scene("demo3", T.demo3.start, T.demo3.dur, "paper", (S) => {
+  S.el.classList.add("demo");
+  const thread = chat([
+    { who: "me", text: "Send the recap to the team" },
+    { who: "bot", name: "Agent", icon: "slack", text: "Done. Recap and next steps are in #deals." },
+  ]);
+  const win = S.add(appWindow({ app: "Slack", icon: "slack", title: "Agent", body: thread }));
+  const ok = S.add(confirmBubble("Recap sent"));
+  S.rise(win, 0.05, { y: 60 });
+  playChat(S, thread, 0.5, 1.2);
+  S.pop(ok, 2.6);
+  S.track("sfx/chime.wav", 2.6, { gain: 0.35 });
+});
+
+scene("end", T.end.start, T.end.dur, "paper", (S) => endLine(S, { lead: "Your next ticket,", tail: '<span class="grad">already handled.</span>' }));
+scene("logo", T.logo.start, T.logo.dur, "paper", (S) => {
+  lockup(S, { name: "Acme", url: "acme.example" });   // official logo: lockup(S, { logo: "logo.png", url })
+  S.track("sfx/impact.wav", 0.05, { gain: 0.4 });
+});
+
+// whoosh on a few of the cuts (not every one)
+[T.cap1.start, T.cap2.start, T.cap3.start, T.end.start].forEach((t) => MG.track("sfx/whoosh_soft.wav", Math.max(0, t - 0.08), { gain: 0.3 }));
+</script>
+</body>
+</html>

@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Launch film</title>
+<link rel="stylesheet" href="lib/base.css">
+<style>
+  /* Brand tokens: replace with the product's colours (brand.md). Same names as saas-promo-images. */
+  :root { --accent: #4f46e5; --accent-2: #818cf8; --accent-soft: #eef0ff; --ink: #0f172a; --ink-2: #64748b; --paper: #f8f9fc; }
+  /* Film-specific components live here; lib/ is read-only. */
+  .answer-card { width: 64em; }
+  .hook .hl { max-width: 13em; }
+  .end .logo { height: 12em; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<!-- With narration: <script src="vo.js"></script> here, before lib/mg.js -->
+<script src="lib/gsap.min.js"></script>
+<script src="lib/mg.js"></script>
+<script>
+/* Worked example: a 5-scene launch film, ~19 s at 1920x1080. Pattern: hook -> prompt -> result -> proof -> CTA.
+   Every time below is in seconds from the scene start (S helpers); MG.sequence places the scenes. */
+MG.init({ width: 1920, height: 1080, bg: "paper" });
+
+const ICONS = ["slack", "google-drive", "notion", "jira", "salesforce", "confluence", "gmail", "hubspot"];
+const icon = (n) => MG.h("img", { src: `icons/${n}.svg`, alt: n });
+const searchBar = (q) => MG.h("div.search", { html: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>' },
+  MG.h("span.q"), MG.h("div.go", MG.h("b", "→")));
+
+const plan = MG.sequence([
+  { name: "hook", dur: 3.2, tx: "zoom", cls: "grid-lines", build(S) {           // hook inside the first 2 s
+      S.el.classList.add("hook");
+      const hl = S.add(MG.h("div.hl.xl", { html: 'Stop <span class="grad">searching.</span>' }));
+      S.add(MG.h("p.sub", "Your company's knowledge, one question away."));
+      S.reveal(hl, 0.15);
+      S.rise(".sub", 0.7);
+      S.push({ to: 1.05 });
+  } },
+  { name: "ask", dur: 3.6, tx: "fade", build(S) {
+      S.add(MG.h("div.hl", { html: 'Ask in <span class="grad">plain words</span>' }));
+      const bar = S.add(searchBar());
+      S.reveal(".hl", 0.1);
+      S.rise(bar, 0.4, { y: 60 });
+      const typed = S.type(bar.querySelector(".q"), "What did we promise Northwind in the renewal?", 0.9, { cps: 26 });
+      S.to(bar.querySelector(".go"), { scale: 0.9, duration: 0.1, yoyo: true, repeat: 1 }, typed + 0.15);
+      S.track("sfx/typing.wav", 0.9, { gain: 0.35 });
+      S.track("sfx/click.wav", typed + 0.15, { gain: 0.5 });
+  } },
+  { name: "answer", dur: 4.4, tx: "slide", build(S) {
+      S.cam.classList.add("split");
+      S.add(MG.h("div.copy", MG.h("div.eyebrow", "Answer with sources"), MG.h("div.hl", { html: 'The answer, <span class="grad">cited.</span>' })));
+      const card = MG.h("div.card.answer-card",
+        MG.h("div.answer",
+          MG.h("div.who", MG.h("span.orb"), "Answer"),
+          MG.h("p", { html: 'Renewal includes <span class="mark">priority support</span> and a quarterly review.' }),
+          MG.h("div.stack",
+            MG.h("div.src", MG.h("span.ic", icon("salesforce")), MG.h("span", "Renewal opportunity", MG.h("span.d", "Salesforce")), MG.h("span.badge.ok", "Best match")),
+            MG.h("div.src", MG.h("span.ic", icon("gmail")), MG.h("span", "Re: renewal terms", MG.h("span.d", "Gmail"))),
+            MG.h("div.src", MG.h("span.ic", icon("confluence")), MG.h("span", "Support tiers", MG.h("span.d", "Confluence"))))));
+      S.add(MG.h("div.visual", card));
+      S.reveal(".hl", 0.1);
+      S.rise(".eyebrow", 0.05);
+      S.rise(card, 0.3, { y: 80 });
+      S.rise(S.$$(".src"), 1.0, { stagger: 0.18 });
+      S.track("sfx/pop.wav", 1.0, { gain: 0.4 });
+      S.track("sfx/chime.wav", 1.5, { gain: 0.35 });
+  } },
+  { name: "connectors", dur: 3.6, tx: "fade", build(S) {
+      S.add(MG.h("div.hl", { html: 'Every tool, <span class="grad">one search</span>' }));
+      const tiles = S.add(MG.h("div.tiles", { style: { "--cols": 4 } }, ICONS.map((n) => MG.h("div.tile", icon(n)))));
+      S.reveal(".hl", 0.1);
+      S.pop(tiles.children, 0.4, { stagger: 0.06 });
+  } },
+  { name: "cta", dur: 3.4, build(S) {
+      S.el.classList.add("end");
+      S.add(MG.h("div.brand.xl", "Acme"));                       // with the official logo: MG.h("img.logo", { src: "logo.png" })
+      S.add(MG.h("div.hl.s", { html: 'Find anything, <span class="grad">instantly.</span>' }));
+      S.add(MG.h("div.actions", MG.h("div.cta", "Book a demo", MG.h("i", "→")), MG.h("span.url", "acme.example")));
+      S.pop(".brand", 0.1, { from: 0.85 });
+      S.reveal(".hl", 0.35);
+      S.rise(".actions", 0.75);
+      S.track("sfx/impact.wav", 0.1, { gain: 0.45 });
+  } },
+]);
+
+// Transitions: a soft whoosh just before each outgoing move (plan[i]._txAt = when it starts).
+plan.slice(0, -1).forEach((p) => MG.track("sfx/whoosh_soft.wav", Math.max(0, p._txAt - 0.1), { gain: 0.3 }));
+MG.track("sfx/riser.wav", Math.max(0, plan[4].start + 0.1 - 1.8), { gain: 0.3 });   // ends on the CTA reveal
+</script>
+</body>
+</html>

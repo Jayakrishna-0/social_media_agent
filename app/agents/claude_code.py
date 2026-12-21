@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -36,6 +37,35 @@ def cli_path(settings: Any) -> Optional[str]:
     CLAUDE_CODE_CLI_PATH overrides both.
     """
     return settings.claude_code_cli_path or shutil.which("claude")
+
+
+def _logged_in() -> bool:
+    """Whether Claude Code on this machine has its own login (or a key/token already in the environment).
+
+    On Linux and Windows the login is ~/.claude/.credentials.json (CLAUDE_CONFIG_DIR moves it); macOS keeps it in
+    the keychain, so there a `claude` on PATH counts as logged in.
+    """
+    if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
+        return True
+    config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    if (config / ".credentials.json").is_file():
+        return True
+    return sys.platform == "darwin" and shutil.which("claude") is not None
+
+
+def auth_env(settings: Any) -> dict[str, str]:
+    """``env`` for ClaudeAgentOptions: ANTHROPIC_API_KEY from .env when Claude Code is not logged in here.
+
+    A logged-in Claude Code (a developer's PC) keeps its own login; a server without one uses the key.
+    """
+    key = getattr(settings, "anthropic_api_key", None)
+    if _logged_in():
+        return {}
+    if key is None or not key.get_secret_value().strip():
+        log.warning("Claude Code is not logged in on this machine and ANTHROPIC_API_KEY is not set: video will fail. "
+                    "Set ANTHROPIC_API_KEY in .env or run `claude` once to log in.")
+        return {}
+    return {"ANTHROPIC_API_KEY": key.get_secret_value().strip()}
 
 
 def buffer_options(settings: Any, options_cls: Any) -> dict[str, int]:
@@ -128,6 +158,7 @@ async def claude_code_ask(agent: Any, prompt: str, schema: type[BaseModel], imag
         setting_sources=[],  # never load ~/.claude settings, CLAUDE.md or project skills
         cwd=str(image_paths[0].parent if image_paths else settings.data_dir),
         cli_path=cli_path(settings),
+        env=auth_env(settings),
         **buffer_options(settings, ClaudeAgentOptions),
     )
 
