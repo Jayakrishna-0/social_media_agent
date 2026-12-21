@@ -1,7 +1,7 @@
-"""Media retention (PostgreSQL): after MEDIA_RETENTION_DAYS a file's bytes are removed, the post stays.
+"""Media retention (PostgreSQL): MEDIA_RETENTION_DAYS after a file was created its bytes are removed, the post stays.
 
 A file is expired only when all of these hold:
-* it has not been used (made, fetched, published, restored) for MEDIA_RETENTION_DAYS days;
+* it was created more than MEDIA_RETENTION_DAYS days ago (opening or publishing it does not extend this);
 * it is not marked keep_forever, and it is not a preview;
 * no post that still needs it points to it: posts being made or waiting for approval, and feed posts
   kept for a time still to come;
@@ -67,16 +67,16 @@ def expire_media(pool, settings: Settings, needed: set[str], cache_dirs: Iterabl
         candidates = conn.execute(
             "SELECT media_id, storage_key, kind, mime_type, user_id, brand_id FROM media_files "
             "WHERE status = 'active' AND NOT keep_forever AND kind <> 'thumbnail' "
-            "AND last_used_at < now() - make_interval(days => %s) ORDER BY last_used_at", (days,)).fetchall()
+            "AND created_at < now() - make_interval(days => %s) ORDER BY created_at", (days,)).fetchall()
         conn.commit()
         for row in candidates:
             name = row["storage_key"].rsplit("/", 1)[-1]
             if name in needed:
                 continue
             with conn.transaction():
-                current = conn.execute(  # re-check under a row lock: it may have been used meanwhile
+                current = conn.execute(  # re-check under a row lock: it may have been replaced by a new file meanwhile
                     "SELECT data FROM media_files WHERE media_id = %s AND status = 'active' "
-                    "AND last_used_at < now() - make_interval(days => %s) FOR UPDATE", (row["media_id"], days)).fetchone()
+                    "AND created_at < now() - make_interval(days => %s) FOR UPDATE", (row["media_id"], days)).fetchone()
                 if current is None:
                     continue
                 thumb_id = None

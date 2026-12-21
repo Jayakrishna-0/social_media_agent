@@ -24,7 +24,8 @@ from app.schemas.post_schema import (
 from app.schemas.schedule_schema import Frequency, Recurrence, ScheduleConfigInput, ScheduleView
 from app.storage.history_manager import ExecutionNotFoundError, new_execution_id
 from app.utils.duplicate_checker import normalize_topic_key
-from app.tools.website_tools import fetch_website, find_url, locate_website
+from app.tools.website_tools import WebsiteError, fetch_website, find_url, is_blocked, locate_website, read_from_search
+from app.utils.retry_handler import PermanentError
 from app.utils.aspects import DEFAULT_FORMAT, PLATFORM_IMAGE_CONFIG, UnknownImageFormatError, resolve_format
 from app.agents.idea_suggester import IdeaRequest
 from app.utils.image_models import REMOVED_PROVIDERS, ImageChoiceError, normalize_selection
@@ -74,6 +75,11 @@ async def create_post(
     whatsapp_group_ids: list[str] = Form([], description="Repeat the field or comma-separate"),
     preferences: Optional[str] = Form(None, description="JSON object of ContentPreferences"),
     image: Optional[UploadFile] = File(None),
+    website_source: Literal["website", "search"] = Form(
+        "website",
+        description="search = the website blocks automated reading (see POST /api/posts/check-website) and the user "
+        "chose to write the post from web search results about it",
+    ),
     recurrence: Recurrence = Form(
         Recurrence.NONE, description="none = post once now; hourly, every_6_hours, every_12_hours or daily = keep posting"
     ),
@@ -116,6 +122,7 @@ async def create_post(
             script=script,
             text=text,
             website=website,
+            website_from_search=website_source == "search",
             uploaded_image=uploaded,
             platforms=_split_commas(platforms),
             whatsapp_group_ids=_split_commas(whatsapp_group_ids),
@@ -141,8 +148,17 @@ async def create_post(
     if not container.schedules.starts_now(window[0]):
         if request.website and not request.topic:
             # No post exists yet to take the topic from: name it after the website (each run re-reads the site).
-            url = find_url(request.website) or await locate_website(request.website, container.orchestrator.web_search.provider)
-            page = await fetch_website(url)
+            provider = container.orchestrator.web_search.provider
+            try:
+                url = find_url(request.website) or await locate_website(request.website, provider)
+                page = await (read_from_search(url, provider) if request.website_from_search else fetch_website(url))
+            except Exception as exc:
+                if is_blocked(exc):
+                    raise HTTPException(HTTP_422, {"code": "website_blocked", "website": request.website, "message": (
+                        f"{request.website} blocks automated reading. Use web search results about it, or write the post yourself.")}) from exc
+                if isinstance(exc, (WebsiteError, PermanentError)):
+                    raise HTTPException(HTTP_422, f"Could not read that website: {exc}") from exc
+                raise
             request = request.model_copy(update={"topic": page.name, "website": page.url})
         view = await container.schedules.create_from_request(request, config, window)
         first = view.next_execution or window[0]
@@ -189,6 +205,37 @@ async def create_post(
     elif view is None:
         body["warnings"].append("The recurring schedule was not created because the first post was not published.")
     return body
+
+
+class WebsiteCheck(BaseModel):
+    website: str = Field(min_length=3, max_length=500)
+
+
+@router.post("/check-website", dependencies=[Depends(rate_limit)])
+async def check_website(body: WebsiteCheck, container: AppContainer = Depends(get_container)):
+    """Before a post about a website starts: can the site be read? (A few seconds; nothing is written or spent.)
+
+    * ``readable: true``  -> create the post as usual;
+    * ``blocked: true``   -> the site refuses automated reading: the browser asks the user to use web search
+      results (``website_source=search`` on /create) or to write the post from their own text;
+    * 422                 -> not a usable website at all (not found, not allowed, not a web page).
+    """
+    provider = container.orchestrator.web_search.provider
+    try:
+        url = find_url(body.website) or await locate_website(body.website, provider)
+    except (WebsiteError, PermanentError) as exc:
+        raise HTTPException(HTTP_422, f"Could not find that website: {exc}") from exc
+    try:
+        page = await fetch_website(url, timeout=12.0)
+    except Exception as exc:
+        if is_blocked(exc):
+            log.info("Website %s blocked automated reading: %s", url, exc)
+            return {"readable": False, "blocked": True, "url": url, "search_available": provider is not None,
+                    "message": f"{url} blocks automated reading."}
+        if isinstance(exc, (WebsiteError, PermanentError)):
+            raise HTTPException(HTTP_422, f"Could not read that website: {exc}") from exc
+        raise
+    return {"readable": True, "blocked": False, "url": page.url, "name": page.name, "search_available": provider is not None}
 
 
 @router.post("/{execution_id}/approve")

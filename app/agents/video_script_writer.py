@@ -55,7 +55,7 @@ class VideoScriptWriterAgent(SocialAgent):
         "Line 1 is the hook. The middle lines each carry one idea from the post, in order. The last line is the call to action or the post's closing question.",
         "Plain spoken English: present tense, no hype adjectives, no emoji, no hashtags, no bullet symbols.",
         "Only facts that are in the post: never invent numbers, names, customers or features.",
-        "Write numbers the way they are said (\"seventy-five percent\"), and say a website naturally (\"fyndo dot ai\"), never spelled out letter by letter.",
+        "Write numbers the way they are said (\"seventy-five percent\"), and say a website naturally (\"example dot com\"), never spelled out letter by letter.",
         "ids: short, lowercase, unique, letters/digits/underscore (hook, problem, how, result, cta).",
     ]
 

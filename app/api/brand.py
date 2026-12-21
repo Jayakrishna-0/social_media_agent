@@ -10,7 +10,7 @@ from pydantic import Field, field_validator
 from app.dependencies import HTTP_422, AppContainer, get_container, rate_limit
 from app.schemas.brand_schema import AnalyzeRequest, AnalyzeResponse, BrandFields, BrandProfile
 from app.storage.brand_store import BrandError
-from app.tools.website_tools import WebsiteError, fetch_website, find_url, locate_website
+from app.tools.website_tools import WebsiteError, fetch_website, find_url, is_blocked, locate_website, read_from_search
 from app.utils.logger import get_logger
 from app.utils.retry_handler import PermanentError
 
@@ -89,11 +89,28 @@ async def analyze_brand(body: AnalyzeRequest, container: AppContainer = Depends(
     """Read the website and draft a profile. Nothing is saved: the user reviews it first."""
     if not container.brand_analyzer.llm_available:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "The AI is not configured on the server")
+    provider = container.orchestrator.web_search.provider
     try:
-        url = find_url(body.website) or await locate_website(body.website, container.orchestrator.web_search.provider)
-        page = await fetch_website(url)
+        url = find_url(body.website) or await locate_website(body.website, provider)
     except (WebsiteError, PermanentError) as exc:
-        raise HTTPException(HTTP_422, f"Could not read that website: {exc}") from exc
+        raise HTTPException(HTTP_422, f"Could not find that website: {exc}") from exc
+    if body.use_search:
+        try:
+            page = await read_from_search(url, provider)
+        except (WebsiteError, PermanentError) as exc:
+            raise HTTPException(HTTP_422, {"code": "no_search_results", "website": url, "message": (
+                f"Nothing useful was found about {url} in web search. Fill in the fields yourself.")}) from exc
+    else:
+        try:
+            page = await fetch_website(url)
+        except Exception as exc:
+            if is_blocked(exc):  # the browser shows the choice: web search results, or fill in the fields
+                log.info("Brand website %s blocked automated reading: %s", url, exc)
+                raise HTTPException(HTTP_422, {"code": "website_blocked", "website": url, "message": (
+                    f"{url} blocks automated reading. Use web search results about it, or fill in the fields yourself.")}) from exc
+            if isinstance(exc, (WebsiteError, PermanentError)):
+                raise HTTPException(HTTP_422, f"Could not read that website: {exc}") from exc
+            raise
     analysis = await container.brand_analyzer.run(page)
     draft = BrandFields(
         website_url=page.url,
@@ -105,4 +122,5 @@ async def analyze_brand(body: AnalyzeRequest, container: AppContainer = Depends(
         content_pillars=analysis.content_pillars,
         key_facts=analysis.key_facts,
     )
-    return AnalyzeResponse(draft=draft, theme_color=page.theme_color, logo_urls=page.logo_urls[:6])
+    return AnalyzeResponse(draft=draft, theme_color=page.theme_color, logo_urls=page.logo_urls[:6],
+                           source="search" if body.use_search else "website")

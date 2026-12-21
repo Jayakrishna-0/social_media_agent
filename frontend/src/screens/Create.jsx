@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../api.js";
+import { api, errorCode } from "../api.js";
 import { useToast } from "../components/Toast.jsx";
+import { WebsiteBlockedDialog } from "../components/WebsiteBlockedDialog.jsx";
 import { PLATFORMS, PlatformBadge } from "../components/Logos.jsx";
 import { DraftPreview } from "../components/Preview.jsx";
 import { ResultPanel, Approval } from "../components/Result.jsx";
@@ -193,6 +194,8 @@ export default function Create() {
   const [when, setWhen] = useState("once");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [checking, setChecking] = useState(false); // the quick "can the website be read?" check before a post
+  const [blocked, setBlocked] = useState(null); // {site, searchAvailable}: the website refused reading
   const [result, setResult] = useState(null);
   const [file, setFile] = useState(null);
   const [groups, setGroups] = useState(new Set());
@@ -321,10 +324,20 @@ export default function Create() {
     return data;
   }
 
-  async function submit(event) {
-    event.preventDefault();
+  /* "Write it myself": the site blocked reading, so switch to Text and keep the user's notes to build on. */
+  function writeItMyself() {
+    const site = blocked?.site || f.website.trim();
+    setBlocked(null);
+    setF((cur) => ({ ...cur, text: cur.text || cur.website_notes || "" }));
+    chooseSource("text");
+    toast(`Paste the important parts of ${site}, or describe it in your own words.`, "info");
+  }
+
+  async function submit(event, { fromSearch = false } = {}) {
+    event?.preventDefault();
     if (busy) return;
     setError("");
+    setBlocked(null);
     let data;
     try {
       data = buildRequest();
@@ -332,9 +345,22 @@ export default function Create() {
       setError(err.message);
       return;
     }
+    const aboutWebsite = source === "website";
+    if (aboutWebsite && fromSearch) data.append("website_source", "search");
 
     setBusy(true);
     try {
+      if (aboutWebsite && !fromSearch) {
+        // A few seconds, nothing spent: can the site be read? If not, the user chooses what to do first.
+        setChecking(true);
+        const check = await api("/api/posts/check-website", { method: "POST", json: { website: f.website.trim() } })
+          .finally(() => { if (alive.current) setChecking(false); });
+        if (!alive.current) return;
+        if (check.blocked) {
+          setBlocked({ site: check.url, searchAvailable: check.search_available !== false });
+          return;
+        }
+      }
       const res = await api("/api/posts/create?wait=false", { method: "POST", form: data, raw: true });
       const body = await res.json();
       if (!alive.current) return;
@@ -359,8 +385,12 @@ export default function Create() {
       setResult({ kind: "result", record, schedule, expectSchedule: when === "repeat" });
     } catch (err) {
       if (!alive.current) return;
-      setError(err.message);
       setResult(null);
+      if (errorCode(err) === "website_blocked") {  // e.g. a schedule starting later reads the site when it is made
+        setBlocked({ site: err.body.detail.website || f.website.trim(), searchAvailable: true });
+      } else {
+        setError(err.message);
+      }
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -600,11 +630,18 @@ export default function Create() {
             <div className="action-buttons">
               <button className="btn btn-ghost" id="reset-button" type="button" onClick={resetForm}>Clear form</button>
               <button className="btn btn-primary btn-lg" id="submit-button" type="submit" disabled={busy}>
-                {busy ? <><span className="spinner" aria-hidden="true" />Working…</> : label}
+                {busy ? <><span className="spinner" aria-hidden="true" />{checking ? "Checking the website…" : "Working…"}</> : label}
               </button>
             </div>
           </div>
         </form>
+
+        <WebsiteBlockedDialog open={Boolean(blocked)} site={blocked?.site} searchAvailable={blocked?.searchAvailable}
+          manualLabel="Write it myself"
+          manualHint="“Write it myself” switches to Text: paste the important parts of the website, or describe it."
+          onClose={() => setBlocked(null)}
+          onSearch={() => submit(null, { fromSearch: true })}
+          onManual={writeItMyself} />
 
         {/* Result */}
         <aside className="result" id="result" aria-live="polite">

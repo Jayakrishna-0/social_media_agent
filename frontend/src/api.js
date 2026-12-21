@@ -32,6 +32,7 @@ export const setBrandMissingHandler = (fn) => { onBrandMissing = fn; };
 
 function formatDetail(detail) {
   if (typeof detail === "string") return detail;
+  if (detail && typeof detail === "object" && !Array.isArray(detail) && detail.message) return detail.message; // {code, message}
   if (Array.isArray(detail)) {
     return detail.map((d) => {
       const field = (d.loc || []).filter((x) => x !== "body").join(" › ");
@@ -73,6 +74,12 @@ export async function api(path, { method = "GET", json, form, raw = false, timeo
   if (raw) return res;
   return res.status === 204 ? null : res.json();
 }
+
+/* The server's {code, ...} answer for a known problem, e.g. errorCode(err) === "website_blocked". */
+export const errorCode = (err) => {
+  const detail = err?.body?.detail;
+  return detail && typeof detail === "object" && !Array.isArray(detail) ? detail.code || null : null;
+};
 
 /* "generated_images/x.png" -> blob: URL fetched through /api/media (cached). Resolves to "" when it cannot be loaded. */
 const mediaCache = new Map();

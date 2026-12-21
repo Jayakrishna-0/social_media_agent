@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from app.agents.base import SocialAgent
 from app.schemas.input_schema import ContentPreferences, InputType, Platform
 from app.schemas.post_schema import ContentDraft, ResearchResult
-from app.tools.content_tools import trim_to_words
+from app.tools.content_tools import language_rule, trim_to_words
 from app.tools.formatter_tools import normalize_whitespace
 
 
@@ -75,6 +75,7 @@ class ContentWriterAgent(SocialAgent):
             f"Angle for this post: {data.angle}",
             f"Target platforms: {', '.join(p.value for p in data.platforms)}",
             f"Tone: {prefs.tone}. Language: {prefs.language}. Max words: {prefs.max_words}. Emoji use: {prefs.emoji_level}.",
+            language_rule(prefs.language, "the whole post (headline, body and key points)"),
         ]
         parts.append(PROMOTIONAL_STYLE if prefs.post_style == "promotional" else INFORMATIVE_STYLE)
         if data.brand:

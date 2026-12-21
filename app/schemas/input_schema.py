@@ -143,6 +143,9 @@ class PostRequest(BaseModel):
         max_length=500,
         description="A website to post about: a link (https://...), a domain (example.com) or a name (\"the Stripe website\")",
     )
+    # The website blocked automated reading and the user chose "Use web search results": the post is written from
+    # search result snippets about the site instead of its pages.
+    website_from_search: bool = False
     uploaded_image: Optional[str] = Field(default=None, description="Stored upload filename (not a path)")
     platforms: list[Platform] = Field(default_factory=lambda: [Platform.LINKEDIN], min_length=1)
     whatsapp_group_ids: list[str] = Field(default_factory=list)

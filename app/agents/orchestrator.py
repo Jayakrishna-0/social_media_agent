@@ -71,7 +71,7 @@ from app.utils.image_models import ImageChoiceError, normalize_selection
 from app.utils.aspects import UnknownImageFormatError, normalize_formats, normalize_platform, sizes_for
 from app.utils.file_handler import UnsafePathError, resolve_media
 from app.utils.logger import execution_id_var, get_logger
-from app.tools.website_tools import WebsiteContent, fetch_website, find_url, locate_website
+from app.tools.website_tools import WebsiteContent, fetch_website, find_url, is_blocked, locate_website, read_from_search
 from app.tools.formatter_tools import PLATFORM_RULES, twitter_length
 from app.utils.retry_handler import PermanentError, retry_async
 from app.utils.token_usage import Usage, UsageTracker, usage_tracker_var
@@ -299,13 +299,22 @@ class OrchestratorAgent(SocialAgent):
             return None
         return path if path.is_file() else None
 
-    async def _read_website(self, record: ExecutionRecord, website: str) -> WebsiteContent:
-        """Locate (by web search when only a name is given) and read the website the post is about."""
-        url = find_url(website) or await locate_website(website, self.web_search.provider)
-        page = await retry_async(lambda: fetch_website(url), self.policy, label="website fetch")
+    async def _read_website(self, record: ExecutionRecord, website: str, from_search: bool = False) -> WebsiteContent:
+        """Locate (by web search when only a name is given) and read the website the post is about.
+
+        ``from_search``: the site blocks automated reading and the user chose to write from web search results about
+        it, so the post is based on those snippets (and says so in a warning) instead of the site's pages."""
+        provider = self.web_search.provider
+        url = find_url(website) or await locate_website(website, provider)
+        if from_search:
+            page = await read_from_search(url, provider)
+            record.warnings.append(
+                "The website blocks automated reading, so this post was written from web search results about it. Check the facts.")
+        else:
+            page = await retry_async(lambda: fetch_website(url), self.policy, label="website fetch")
+            await self._remember_page(page)  # only the site's own pages are kept as its passages
         record.website_url = page.url
         record.website_title = page.name
-        await self._remember_page(page)
         return page
 
     async def _remember_page(self, page: WebsiteContent) -> None:
@@ -339,12 +348,25 @@ class OrchestratorAgent(SocialAgent):
             page = None
             if req.website:  # re-read the site every run so posts reflect its current content
                 try:
-                    page = await self._read_website(record, req.website)
+                    page = await self._read_website(record, req.website, req.website_from_search)
                 except Exception as exc:
-                    record.warnings.append(f"Website could not be read, writing from the topic only: {exc}")
+                    if is_blocked(exc) and not req.website_from_search:
+                        try:  # the site started blocking: what web search knows about it beats nothing
+                            page = await self._read_website(record, req.website, from_search=True)
+                        except Exception as search_exc:
+                            exc = search_exc
+                    if page is None:
+                        record.warnings.append(f"Website could not be read, writing from the topic only: {exc}")
             record.steps["analysis"] = StepStatus.SKIPPED if page is None else StepStatus.COMPLETED
             return trigger.original_topic, True, page
-        page = await self._read_website(record, req.website) if req.website else None
+        try:
+            page = await self._read_website(record, req.website, req.website_from_search) if req.website else None
+        except Exception as exc:
+            if is_blocked(exc):
+                raise WorkflowError(
+                    "The website blocks automated reading. Create the post again and choose 'Use web search results', "
+                    f"or write the post from your own text. ({exc})") from exc
+            raise
         if req.input_type == InputType.TOPIC or (page and req.topic):
             record.steps["analysis"] = StepStatus.SKIPPED if page is None else StepStatus.COMPLETED
             return req.topic, True, page
@@ -370,6 +392,17 @@ class OrchestratorAgent(SocialAgent):
             log.exception("Could not load the brand profile")
             return None
         return profile if profile and profile.use_in_posts else None
+
+    async def _brand_for(self, execution_type: ExecutionType, source_execution_id: Optional[str] = None) -> Optional[BrandProfile]:
+        """The brand profile, but only for posts that are about the brand: Feed posts (AGENT) and the repeats of a Feed post.
+
+        Create posts (ONE_TIME, and the schedules started from them) are written from the user's own input only:
+        their topic, text, script, website and image, never the saved brand intake."""
+        if execution_type == ExecutionType.SCHEDULED and source_execution_id:
+            source = await self.history.get(source_execution_id)
+            if source is not None:
+                execution_type = source.execution_type
+        return await self._brand() if execution_type == ExecutionType.AGENT else None
 
     async def _select_angle(
         self, record: ExecutionRecord, topic: str, trigger: WorkflowTrigger, page: Optional[WebsiteContent] = None,
@@ -513,7 +546,7 @@ class OrchestratorAgent(SocialAgent):
         record.started_at = utcnow()
         await self.history.save(record)
 
-        brand = await self._brand()
+        brand = await self._brand_for(trigger.execution_type, trigger.source_execution_id)
         async with self._step(record, "analysis"):
             topic, needs_research, page = await self._analyse(record, trigger)
             topic_record = await self.topics.ensure(topic, record.execution_id)
@@ -637,15 +670,20 @@ class OrchestratorAgent(SocialAgent):
             record.steps["video"] = StepStatus.SKIPPED
             record.warnings.append("Video requested but no video generator is configured")
             return None
+        brand = await self._brand_for(record.execution_type, record.source_execution_id)  # Feed posts only
         video = await self.video_generator.run(
-            self._video_input(record, prefs.video_aspect, prefs.video_max_seconds, prefs.video_voice, prefs.video_style, prefs.video_sfx)
+            self._video_input(record, prefs.video_aspect, prefs.video_max_seconds, prefs.video_voice, prefs.video_style,
+                              prefs.video_sfx, brand)
         )
         return video if _apply_video(record, video) else None
 
     def _video_input(
         self, record: ExecutionRecord, aspect: str, max_seconds: int,
         voice: Optional[str] = None, style: Optional[str] = None, sfx: Optional[bool] = None,
+        brand: Optional[BrandProfile] = None,
     ) -> VideoInput:
+        """The video brief. ``brand`` (Feed posts) gives the video the brand profile's name, logo, colour and website;
+        without it (Create posts) the video uses the post's own website or link, or no brand at all."""
         voice = voice or self.settings.video_voice
         sfx = self.settings.video_sfx if sfx is None else sfx
         style = style or self.settings.video_style
@@ -664,6 +702,10 @@ class OrchestratorAgent(SocialAgent):
             voice=None if voice in ("", "none") else voice,
             style=style,
             sfx=sfx,
+            brand_name=brand.name if brand else None,
+            brand_website=brand.website_url if brand else None,
+            brand_logo_urls=list(brand.logo_urls or []) if brand else [],
+            brand_color=brand.theme_color if brand else None,
         )
 
     # ------------------------------------------------- "Generate video" button
@@ -697,7 +739,8 @@ class OrchestratorAgent(SocialAgent):
             log.info("=== Video for %s requested (%s, %s, up to %d s, voice %s) ===", execution_id,
                      style or self.settings.video_style, aspect, max_seconds, voice or self.settings.video_voice)
             try:
-                video = await self.video_generator.run(self._video_input(record, aspect, max_seconds, voice, style, sfx))
+                brand = await self._brand_for(record.execution_type, record.source_execution_id)  # Feed posts only
+                video = await self.video_generator.run(self._video_input(record, aspect, max_seconds, voice, style, sfx, brand))
             except Exception as exc:  # never leave the post stuck in RUNNING
                 log.exception("Video generation crashed")
                 video = VideoResult(status=VideoStatus.FAILED, error=f"Video generation failed: {exc}")
@@ -760,10 +803,18 @@ class OrchestratorAgent(SocialAgent):
         """The page the post is about, read again so a rewrite still sticks to its real content."""
         if not record.website_url:
             return None
+        from_search = bool((record.request_snapshot or {}).get("website_from_search"))
         try:
-            return await retry_async(lambda: fetch_website(record.website_url), self.policy, label="website fetch")
+            if not from_search:
+                return await retry_async(lambda: fetch_website(record.website_url), self.policy, label="website fetch")
         except Exception as exc:
-            log.warning("Could not re-read %s for the rewrite: %s", record.website_url, exc)
+            if not is_blocked(exc):
+                log.warning("Could not re-read %s for the rewrite: %s", record.website_url, exc)
+                return None
+        try:  # the site blocks automated reading: the rewrite sticks to what web search says about it
+            return await read_from_search(record.website_url, self.web_search.provider)
+        except Exception as exc:
+            log.warning("Could not describe %s from web search for the rewrite: %s", record.website_url, exc)
             return None
 
     @staticmethod
@@ -907,7 +958,7 @@ class OrchestratorAgent(SocialAgent):
             req = record.request_snapshot or {}
             topic = record.original_topic or ""
             angle = record.content_angle or topic
-            page, brand = await self._reread_website(record), await self._brand()
+            page, brand = await self._reread_website(record), await self._brand_for(record.execution_type, record.source_execution_id)
             prefs = record.preferences.model_copy(update={"use_script_verbatim": False})
             current = (record.generated_content or "")[:2500]
             if edit:
@@ -1045,8 +1096,8 @@ class OrchestratorAgent(SocialAgent):
                 if value == "default":
                     chosen.pop(normalize_platform(key), None)
             choice = self._image_choice(record, provider, model)
-            page, brand = await self._reread_website(record), await self._brand()
-            wanted = "\n".join(part for part in (req.get("topic"), req.get("text"), req.get("script")) if part)
+            page, brand = await self._reread_website(record), await self._brand_for(record.execution_type, record.source_execution_id)
+            wanted ="\n".join(part for part in (req.get("topic"), req.get("text"), req.get("script")) if part)
             if suggestion:
                 wanted = f"{wanted}\nThe user asked for a different picture. Their instructions come first: {suggestion}".strip()
             elif record.image_concept:
@@ -1185,7 +1236,7 @@ class OrchestratorAgent(SocialAgent):
         record = await self.history.require(execution_id)
         if record.status != ExecutionStatus.AWAITING_APPROVAL:
             raise ApprovalError("This post is not waiting for approval")
-        page, brand = None, await self._brand()
+        page, brand = None, await self._brand_for(record.execution_type, record.source_execution_id)
         return await self.image_generator.suggest_direction(
             creative_type, record.original_topic or "", record.content_headline, record.generated_content or "",
             record.content_descriptions.get("linkedin") or record.content_description,
@@ -1204,9 +1255,7 @@ class OrchestratorAgent(SocialAgent):
         """Step 3: ideas for the user's brand, campaign and channels (or the user's own topic made into one idea)."""
         if self.idea_suggester is None:
             raise WorkflowError("Idea suggestions are not available on this server")
-        brand = await self._brand()
-        if brand is not None and not req.brand:
-            req = req.model_copy(update={"brand": brand_brief(brand)})
+        # Ideas are asked for on the Create screen, which works from the user's own input only: no saved brand intake.
         if req.website:  # understand the product first: read its website
             url = find_url(req.website) or await locate_website(req.website, self.web_search.provider)
             page = await retry_async(lambda: fetch_website(url), self.policy, label="website fetch")
@@ -1304,8 +1353,8 @@ class OrchestratorAgent(SocialAgent):
     async def regenerate_text(self, execution_id: str, suggestion: Optional[str] = None) -> ExecutionRecord:
         """Rewrite a draft's text (with the user's suggestion), keeping its topic, angle, research and media."""
         record = await self._draft(execution_id)
-        brand = await self._brand()
-        ask = (suggestion or "").strip() or "Write a fresh version with a different hook and wording."
+        brand = await self._brand_for(record.execution_type, record.source_execution_id)
+        ask =(suggestion or "").strip() or "Write a fresh version with a different hook and wording."
         draft = await self.content_writer.run(WriterInput(
             original_topic=record.original_topic or "",
             angle=record.content_angle or record.original_topic or "",
@@ -1338,7 +1387,7 @@ class OrchestratorAgent(SocialAgent):
     async def regenerate_draft_image(self, execution_id: str, suggestion: Optional[str] = None) -> ExecutionRecord:
         """Make a new image for a draft (with the user's suggestion). The draft's text, edits included, stays."""
         record = await self._draft(execution_id)
-        brand = await self._brand()
+        brand = await self._brand_for(record.execution_type, record.source_execution_id)
         prefs = record.preferences
         image = await self.image_generator.run(ImageInput(
             original_topic=record.original_topic or "",

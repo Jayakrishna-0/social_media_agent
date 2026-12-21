@@ -2009,3 +2009,10 @@ html[data-theme="dark"] .dash-fix { color: #f87171; }
   .nav-text strong, .nav-text small { white-space: normal; overflow: visible; text-overflow: clip; }
   .nav-text small { font-size: 12.5px; line-height: 16px; }
 }
+
+/* Website blocks automated reading: choose web search results or fill in yourself */
+.blocked-dialog { width: min(480px, calc(100vw - 32px)); }
+.blocked-dialog .blocked-hint { margin-top: 10px; }
+.confirm-actions .btn-primary { padding: 8px 16px; border-radius: 10px; font-size: 14px; font-weight: 600; }
+.search-draft-note { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: #fef3c7; color: #78350f; font-size: 14px; line-height: 20px; }
+html[data-theme="dark"] .search-draft-note { background: #3a2d0f; color: #fcd34d; }

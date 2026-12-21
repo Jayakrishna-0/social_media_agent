@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "../api.js";
+import { api, errorCode } from "../api.js";
 import { MAX_BRANDS, splitLines } from "../lib/format.js";
 import { useToast } from "../components/Toast.jsx";
 import { useConfirm } from "../components/Dialog.jsx";
+import { WebsiteBlockedDialog } from "../components/WebsiteBlockedDialog.jsx";
 import { useSession } from "../session.jsx";
 
 const EMPTY = { name: "", website_url: "", product: "", audience: "", voice: "", facts: "", pillars: "", competitors: "", avoid: "", use: true };
@@ -34,6 +35,8 @@ export default function Brand() {
   const [analyzeError, setAnalyzeError] = useState("");
   const [error, setError] = useState("");
   const [justSaved, setJustSaved] = useState(null);
+  const [blocked, setBlocked] = useState(null); // {site}: the website refused reading, the user picks what to do
+  const [fromSearch, setFromSearch] = useState(false); // the draft below came from web search results
   const websiteRef = useRef(null);
   const formRef = useRef(null);
 
@@ -45,6 +48,7 @@ export default function Brand() {
     setAnalysis(null);
     setWebsite("");
     setForm(toForm({ use_in_posts: true }));
+    setFromSearch(false);
     setAnalyzeError("");
     setError("");
     setList(nextList);
@@ -58,6 +62,7 @@ export default function Brand() {
     setAnalysis(null);
     setWebsite(b.website_url || "");
     setForm(toForm(b));
+    setFromSearch(false);
     setAnalyzeError("");
     setError("");
     setList(nextList);
@@ -74,13 +79,15 @@ export default function Brand() {
     return () => { alive = false; };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  async function analyze() {
+  async function analyze(useSearch = false) {
     const site = website.trim();
     if (!site) { setAnalyzeError("Paste the website address first."); return; }
     setAnalyzeError("");
+    setBlocked(null);
     setAnalyzing(true);
     try {
-      const result = await api("/api/brands/analyze", { method: "POST", json: { website: site } });
+      const result = await api("/api/brands/analyze", { method: "POST", json: { website: site, use_search: useSearch } });
+      setFromSearch(result.source === "search");
       setAnalysis({ theme_color: result.theme_color, logo_urls: result.logo_urls });
       const draft = { ...result.draft };
       if (editing) {
@@ -89,10 +96,15 @@ export default function Brand() {
       }
       setForm(toForm(draft));
       setWebsite(result.draft.website_url || site);
-      toast("Done. Check the details, then save.", "info");
+      toast(result.source === "search" ? "Drafted from web search results. Check every detail, then save."
+        : "Done. Check the details, then save.", "info");
       setTimeout(() => formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 0);
     } catch (err) {
-      setAnalyzeError(err.message);
+      if (errorCode(err) === "website_blocked") {
+        setBlocked({ site: err.body.detail.website || site }); // ask: web search results, or fill in the fields
+      } else {
+        setAnalyzeError(err.message);
+      }
     } finally {
       setAnalyzing(false);
     }
@@ -181,7 +193,7 @@ export default function Brand() {
             <input type="text" id="brand-website" ref={websiteRef} placeholder="https://yourbrand.com" maxLength={500} autoComplete="url"
               value={website} onChange={(e) => setWebsite(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); analyze(); } }} />
-            <button className="btn btn-primary" type="button" id="brand-analyze" disabled={analyzing} onClick={analyze}>
+            <button className="btn btn-primary" type="button" id="brand-analyze" disabled={analyzing} onClick={() => analyze()}>
               {analyzing
                 ? <><span className="spinner" aria-hidden="true"></span>Reading the website…</>
                 : current ? "Read it again" : "Read the website"}
@@ -190,7 +202,28 @@ export default function Brand() {
           <small>Takes about half a minute. You can edit everything before saving.</small>
         </label>
         <div className="form-error" id="brand-analyze-error" role="alert" hidden={!analyzeError}>{analyzeError}</div>
+        {fromSearch ? (
+          <p className="search-draft-note" id="brand-search-note" role="status">
+            Drafted from web search results, because the website blocks automated reading. Search snippets are short and
+            can be out of date: check every field before you save.
+          </p>
+        ) : null}
       </div>
+
+      <WebsiteBlockedDialog open={Boolean(blocked)} site={blocked?.site}
+        manualLabel="Fill in the fields myself"
+        onClose={() => setBlocked(null)}
+        onSearch={() => analyze(true)}
+        onManual={() => {
+          const site = blocked?.site || website.trim();
+          setBlocked(null);
+          setFromSearch(false);
+          setForm((cur) => ({ ...cur, website_url: cur.website_url || site }));
+          setTimeout(() => {
+            formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+            document.getElementById("bf-name")?.focus();
+          }, 0);
+        }} />
 
       <form id="brand-form" ref={formRef} className="card stack brand-form" noValidate onSubmit={save}>
         <div className="row-2">

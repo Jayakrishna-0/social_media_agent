@@ -73,6 +73,12 @@ class VideoInput(BaseModel):
     screenshots: list[dict] = []  # real product screenshots in film/shots/: [{file, url, title}]
     style: str = "launch"  # launch film, or a saas-social-posts format (see SOCIAL_FORMATS)
     sfx: bool = True  # sound effects from assets/sfx
+    # Feed posts only: the saved brand profile the post is made for (Create posts leave these empty and use the
+    # website given with the post, or the first link in it, or no brand at all).
+    brand_name: Optional[str] = None
+    brand_website: Optional[str] = None
+    brand_logo_urls: list[str] = []
+    brand_color: Optional[str] = None
 
 
 @dataclass
@@ -131,7 +137,7 @@ class VideoGeneratorAgent:
 
 Build exactly one scene per line, in this order, and show on screen what that line is saying: the scene's headline is the line's idea in fewer words, and its UI illustrates it. You may add a title card of at most 2 s before the first line and a logo end card of at most 2 s after the last; nothing else. Load `<script src="vo.js"></script>` before lib/mg.js. {placement} The film's total length follows the narration; keep it under {max_seconds} s. If the lines plus the cards would pass that, leave out the title card and then the logo card. The narration always fits: never stop without rendering and submitting because of length."""
         elif voice:
-            narration = f"""Narration (voice {voice}): before you write the film, write the voice-over and call make_voiceover with one `id | line` per scene. Plain spoken English, one or two short sentences (2-6 s) per line, at most about {max(6, max_seconds - 6)} s of speech in total, only facts from the post, numbers written the way they are said, a website said naturally ("fyndo dot ai", never spelled out). The tool returns each line's real duration. In the film, load `<script src="vo.js"></script>` before lib/mg.js. {"Social clips use hard cuts with kit.js scene(name, start, dur, bg, fn): keep the scene starts in one small array, make each demo scene at least MG.voDur(id) + 0.5 s long and place its line with MG.vo(id, start + 0.3); lines go over demo scenes, not over the 1.2 s caption cards." if social else "Lay the scenes out with MG.sequence using `vo: [id, 0.3]`, so each scene stretches to its line and the narration is placed for you."} If the total gets too long, shorten the lines and call make_voiceover again. The on-screen headline of a scene should say the same idea as its line, in fewer words."""
+            narration = f"""Narration (voice {voice}): before you write the film, write the voice-over and call make_voiceover with one `id | line` per scene. Plain spoken English, one or two short sentences (2-6 s) per line, at most about {max(6, max_seconds - 6)} s of speech in total, only facts from the post, numbers written the way they are said, a website said naturally ("example dot com", never spelled out). The tool returns each line's real duration. In the film, load `<script src="vo.js"></script>` before lib/mg.js. {"Social clips use hard cuts with kit.js scene(name, start, dur, bg, fn): keep the scene starts in one small array, make each demo scene at least MG.voDur(id) + 0.5 s long and place its line with MG.vo(id, start + 0.3); lines go over demo scenes, not over the 1.2 s caption cards." if social else "Lay the scenes out with MG.sequence using `vo: [id, 0.3]`, so each scene stretches to its line and the narration is placed for you."} If the total gets too long, shorten the lines and call make_voiceover again. The on-screen headline of a scene should say the same idea as its line, in fewer words."""
         else:
             narration = "No narration for this video: skip every voice-over step and do not call make_voiceover."
         if sfx:
@@ -292,18 +298,18 @@ Music tracks: {music}. render_film adds the music bed under the narration and ef
         return table, longer
 
     def about_brand(self, data: VideoInput) -> bool:
-        """The app serves any brand: the configured brand (VIDEO_PRODUCT_NAME, e.g. Fyndo) is only used
-        when the post names it."""
+        """The optional built-in house brand (VIDEO_PRODUCT_NAME, off when blank) is used only when the post names it."""
         name = self.settings.video_product_name.strip().lower()
         about = f"{data.original_topic} {data.angle} {data.headline or ''} {data.website_url or ''} {data.content}".lower()
         return bool(name) and name in about
 
     @staticmethod
     def post_website(data: VideoInput) -> Optional[str]:
-        """The post's website: the one given with the post, else the first link in the post text."""
+        """The post's website: the one given with the post, else the brand profile's (Feed posts), else the first link
+        in the post text."""
         from app.tools.website_tools import find_url
 
-        return data.website_url or find_url(data.content, data.call_to_action)
+        return data.website_url or data.brand_website or find_url(data.content, data.call_to_action)
 
     def screenshot_urls(self, data: VideoInput) -> list[str]:
         """Our own product's pages when the post is about it; else the post's website (the brand it is about)."""
@@ -313,27 +319,38 @@ Music tracks: {music}. render_film adds the music bed under the narration and ef
         return [site] if site else []
 
     async def build_site_kit(self, project: FilmProject, data: VideoInput) -> None:
-        """For a post about another brand: its name, logo (logo.png) and look from its own website, so the video
-        gets the same treatment as one about our brand. Best effort: anything missing just stays neutral."""
+        """The brand the video carries: name, logo (logo.png) and look.
+
+        Feed posts: the saved brand profile (its name, logo, colour and website). Create posts: the website given
+        with the post, else the first link in it. Neither: no kit, so the film has no brand and no logo.
+        Best effort: anything missing just stays neutral; a logo is never invented."""
         import re
 
         from app.tools.website_tools import fetch_logo, fetch_website
 
         url = self.post_website(data)
-        if not url:
+        profile = bool(data.brand_name)
+        if not url and not profile:
             return
-        kit: dict = {"name": "", "url": url, "logo": False, "theme": None}
+        kit: dict = {"name": (data.brand_name or "")[:80], "url": url or "", "logo": False, "theme": data.brand_color,
+                     "source": "brand profile" if profile else "website"}
+        logo_urls = list(data.brand_logo_urls)  # the profile's saved logo comes first
+        if url:
+            try:
+                page = await fetch_website(url)
+                kit.update(name=kit["name"] or page.name[:80], url=page.url, theme=kit["theme"] or page.theme_color)
+                logo_urls += [u for u in page.logo_urls if u not in logo_urls]
+            except Exception as exc:  # unreachable site, bot check: the film just has less to go on
+                log.info("  brand website %s not readable for the video kit: %s", url, str(exc)[:120])
         try:
-            page = await fetch_website(url)
-            kit.update(name=page.name[:80], url=page.url, theme=page.theme_color)
-            logo = await fetch_logo(page.logo_urls) if page.logo_urls else None
+            logo = await fetch_logo(logo_urls) if logo_urls else None
             if logo is not None:
                 project.film.mkdir(parents=True, exist_ok=True)
                 logo.thumbnail((1200, 600))
                 await asyncio.to_thread(logo.save, project.film / "logo.png")
                 kit["logo"] = True
-        except Exception as exc:  # unreachable site, bot check, no logo: the film just has less to go on
-            log.info("  brand website %s not readable for the video kit: %s", url, str(exc)[:120])
+        except Exception as exc:  # no usable logo: the end card writes the name instead
+            log.info("  brand logo not usable for the video kit: %s", str(exc)[:120])
         font = (project.site_brand or {}).get("font") or ""
         slug = re.sub(r"[^a-z0-9]+", "-", font.lower()).strip("-")
         generic = {"", "inter", "arial", "helvetica", "helvetica-neue", "system-ui", "sans-serif", "serif", "segoe-ui",
@@ -343,7 +360,7 @@ Music tracks: {music}. render_film adds the music bed under the narration and ef
         if not kit["name"]:
             from urllib.parse import urlparse
 
-            kit["name"] = (urlparse(url).hostname or url).removeprefix("www.")
+            kit["name"] = (urlparse(url).hostname or url).removeprefix("www.")  # no profile name, so a url is set
         project.site_kit = kit
         log.info("  video brand kit: %s (logo %s, colours %s, font %s)", kit["name"], "yes" if kit["logo"] else "no",
                  "yes" if project.site_brand or kit["theme"] else "no", project.font or "default")
@@ -372,20 +389,22 @@ Music tracks: {music}. render_film adds the music bed under the narration and ef
                 font = f'its heading font is "{b.get("font")}", which is not available here: the film keeps its default font.'
             else:
                 font = "the film keeps its default font."
+            where = "its saved brand profile" if kit.get("source") == "brand profile" else "its website"
             if kit["logo"]:
-                logo = (f"logo.png is {kit['name']}'s own logo, taken from its website. Show it on the end card as an <img> "
+                logo = (f"logo.png is {kit['name']}'s own logo, taken from {where}. Show it on the end card as an <img> "
                         "(never recoloured, stretched or redrawn) with the call to action and the website domain. If it is a "
                         f"small square icon, show it at most 12em tall next to the name \"{kit['name']}\" in text.")
             else:
-                logo = (f"No logo could be taken from the website: on the end card write \"{kit['name']}\" as a plain wordmark "
-                        "with the call to action and the website domain. Never draw or invent a logo.")
-            return rule, (f"# Brand: {kit['name']} (the brand this post is about, from its website {kit['url']})\n"
+                logo = (f"No logo could be taken from {where}: on the end card write \"{kit['name']}\" as a plain wordmark "
+                        "with the call to action" + (" and the website domain" if kit["url"] else "") + ". Never draw or invent a logo.")
+            origin = f"from {where}" + (f" ({kit['url']})" if kit["url"] else "")
+            return rule, (f"# Brand: {kit['name']} (the brand this post is about, {origin})\n"
                           f"Give the video {kit['name']}'s look, the way a video about our own brand gets ours:\n"
-                          f"- Colours read from the website: {colours}. Set the film's :root tokens from them: --accent, "
+                          f"- Colours from {where}: {colours}. Set the film's :root tokens from them: --accent, "
                           "--accent-2 (a lighter tint of the accent), --accent-soft (a very light tint), --ink, --paper (a very "
                           "light background close to the site's). Keep the contrast readable.\n"
                           f"- Font: {font}\n- Logo: {logo}\n"
-                          "- Facts come only from the post; the website gives the look, not new claims.\n\n")
+                          f"- Facts come only from the post; {where} gives the look, not new claims.\n\n")
         return rule, ("# Look and end card\nNo brand applies to this post: choose a clean, professional look with one accent "
                       "colour that suits the topic. The end card shows the closing line, the call to action and the website "
                       "domain when one is given. There is no logo: never present a product or company the post talks about "
@@ -485,7 +504,8 @@ Look at the ones you use (Read the file) before placing them. Show the product w
             project = FilmProject(s, data.execution_id, data.aspect, data.style, data.sfx)
             project.voice_provider = provider
             project.use_brand = self.about_brand(data)
-            log.info("  video brand: %s", s.video_product_name if project.use_brand else "the post's own (from its website)")
+            log.info("  video brand: %s", s.video_product_name if project.use_brand else
+                     f"{data.brand_name} (brand profile)" if data.brand_name else "the post's own website, if any")
             urls = self.screenshot_urls(data)
             if urls:  # real product screens (and the site's look) first: the scaffold uses the brand font
                 try:

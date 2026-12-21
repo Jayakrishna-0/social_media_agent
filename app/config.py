@@ -125,9 +125,10 @@ class Settings(BaseSettings):
     music_dir: Path = PROJECT_ROOT / "assets" / "music"  # licensed .mp3/.wav beds; empty = silent videos
     icons_dir: Path = PROJECT_ROOT / "assets" / "icons"  # real app icons (SVG) the films may use
     sfx_dir: Path = PROJECT_ROOT / "assets" / "sfx"  # UI sound effects (renderer/make_sfx.py builds the kit)
-    # Real product screenshots for the films: the post's website, else these pages when the post names the product
-    video_product_name: str = "Fyndo"
-    video_screenshot_urls: Annotated[list[str], NoDecode] = ["https://fyndo.ai"]
+    # Optional built-in house brand for videos (config/brand.md, approved claims, logo, these pages), used only when a
+    # post names it. Off by default: Feed videos use the brand profile, Create videos the post's own website (or none).
+    video_product_name: str = ""
+    video_screenshot_urls: Annotated[list[str], NoDecode] = []
     video_screenshots_per_page: int = 4
     video_sfx: bool = False  # add sound effects by default (each video can still switch them on or off)
     # Voice-over through the Gemini API (nothing runs or downloads locally).

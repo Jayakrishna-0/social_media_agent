@@ -9,6 +9,7 @@ from app.agents.base import SocialAgent
 from app.schemas.input_schema import ContentPreferences, Platform
 from app.schemas.post_schema import CaptionSet
 from app.tools.caption_tools import limit_emojis, normalize_hashtags, strip_hashtags
+from app.tools.content_tools import language_rule
 
 
 class CaptionInput(BaseModel):
@@ -53,6 +54,8 @@ class CaptionGeneratorAgent(SocialAgent):
             f"Original topic: {data.original_topic}\nAngle: {data.angle}\n{style}"
             f"Platforms: {', '.join(p.value for p in data.platforms)}\n"
             + (f"Write every caption in this brand voice: {data.brand_voice}\n" if data.brand_voice else "")
+            + language_rule(prefs.language, "every caption and the description") + " "
+            + f"Hashtags may be in {prefs.language} or English, whichever people searching the topic use.\n"
             + f"Tone: {prefs.tone}. Emoji level: {prefs.emoji_level}. "
             f"Hashtags: {'up to ' + str(prefs.max_hashtags) if prefs.include_hashtags else 'none'}.\n"
             + (f"Include this link exactly once in every caption: {data.link}\n" if data.link else "")

@@ -140,6 +140,8 @@ class AnalyzeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     website: str = Field(min_length=3, max_length=500)
+    # The user chose "Use web search results" after the site blocked reading: draft from search snippets instead.
+    use_search: bool = False
 
 
 class AnalyzeResponse(BaseModel):
@@ -148,6 +150,7 @@ class AnalyzeResponse(BaseModel):
     draft: BrandFields
     theme_color: Optional[str] = None
     logo_urls: list[str] = Field(default_factory=list)
+    source: Literal["website", "search"] = "website"  # "search": drafted from web search results, check it
 
 
 def brand_brief(profile: BrandProfile) -> str:

@@ -6,6 +6,15 @@ import re
 from app.schemas.post_schema import ExecutionRecord
 
 
+def language_rule(language: str | None, what: str) -> str:
+    """One instruction, worded the same for the writer and the captions, that keeps the text in the chosen language."""
+    language = (language or "").strip() or "English"
+    return (
+        f"Write {what} in {language}, even when the topic, research, website or user material is in another language. "
+        f"Use natural, fluent {language} in its usual script; keep brand names, product names, links and @handles as they are."
+    )
+
+
 def word_count(text: str) -> int:
     return len(re.findall(r"\S+", text))
 

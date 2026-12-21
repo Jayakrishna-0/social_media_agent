@@ -42,6 +42,17 @@ class WebsiteError(PermanentError):
     pass
 
 
+class WebsiteBlockedError(WebsiteError):
+    """The site exists but refuses automated reading (bot protection such as Cloudflare, 401/403, or a page that
+    only renders in a browser). The user is asked whether to use web search results instead."""
+
+
+# Answers that mean "this site will not let the app read it", not "this is not a website".
+_BLOCKED_STATUSES = {401, 403, 406, 451}
+SEARCH_NOTE = ("These are short web search result snippets about the website; the site itself blocked automated "
+               "reading, so only what these snippets say is known about it.")
+
+
 class WebsiteContent(BaseModel):
     url: str
     title: str = ""
@@ -224,6 +235,8 @@ async def fetch_website(url: str, timeout: float = 20.0, max_redirects: int = 4)
                         continue
                     if resp.status_code == 429 or resp.status_code >= 500:
                         raise TransientError(f"Website returned HTTP {resp.status_code}")
+                    if resp.status_code in _BLOCKED_STATUSES:
+                        raise WebsiteBlockedError(f"Website returned HTTP {resp.status_code}")
                     if resp.status_code >= 400:
                         raise WebsiteError(f"Website returned HTTP {resp.status_code}")
                     content_type = resp.headers.get("content-type", "").lower()
@@ -242,7 +255,7 @@ async def fetch_website(url: str, timeout: float = 20.0, max_redirects: int = 4)
                 url=current, text=body[:MAX_TEXT_CHARS]
             )
             if not (page.title or page.description or page.text):
-                raise WebsiteError("The website returned no readable content")
+                raise WebsiteBlockedError("The website returned no readable content")
             log.info("Read website %s (%d chars of text)", current, len(page.text))
             return page
     raise WebsiteError("Website redirected too many times")
@@ -271,6 +284,51 @@ async def fetch_logo(candidates: list[str]) -> Optional["Image.Image"]:
         except Exception as exc:  # size limit or anything unexpected: try the next candidate
             log.info("Logo candidate %s skipped: %s", url, exc)
     return None
+
+
+def is_blocked(exc: BaseException) -> bool:
+    """True when a read failed because the site refused or could not serve the app, so search results may stand in:
+    bot protection (401/403/406/451), no readable content, rate limits, 5xx answers and unreachable sites.
+    False for links that are not allowed or are not web pages: those are the user's to fix."""
+    return isinstance(exc, (WebsiteBlockedError, TransientError))
+
+
+async def read_from_search(url: str, provider: Optional[SearchProvider], max_results: int = 8) -> WebsiteContent:
+    """Describe a site that blocks automated reading from web search results about it.
+
+    First the search engine's own copies of the site's pages (``site:domain``), then what other pages say about it.
+    Only snippets are known, and the text says so, so writers and the brand analyzer use nothing beyond them."""
+    from app.tools.web_search_tools import format_hits_for_prompt
+
+    if provider is None:
+        raise WebsiteError("Web search is not configured on the server, so the website cannot be described from search results")
+    host = (urlparse(url).hostname or url).removeprefix("www.")
+    hits: list = []
+    for query in (f"site:{host}", f'"{host}"'):
+        try:
+            found = await provider.search(query, max_results)
+        except PermanentError:
+            raise
+        except Exception as exc:  # one query failing is fine when the other finds something
+            log.info("Search %r for the blocked website failed: %s", query, exc)
+            continue
+        hits += [h for h in found if h.snippet and h.url not in {x.url for x in hits}]
+        if len(hits) >= max_results:
+            break
+    if not hits:
+        raise WebsiteError(f"No web search results were found for {host}")
+    own = [h for h in hits if host in (urlparse(h.url).hostname or "")]
+    # The name comes only from the site's home page result ("Acme - Online tenders"); a sub-page title such as
+    # "Competitor Analysis" is not the site's name, so without a home page result the domain is used.
+    home = next((h for h in own if urlparse(h.url).path.strip("/") in ("", "index.html", "home")), None)
+    log.info("Described %s from %d web search result(s) (%d from the site itself)", host, len(hits), len(own))
+    return WebsiteContent(
+        url=url,
+        title=(home.title if home else "")[:300],
+        site_name="" if home else host,
+        description=(home or (own[0] if own else None)).snippet[:600] if (home or own) else "",
+        text=f"{SEARCH_NOTE}\n\n{format_hits_for_prompt(hits[:max_results])}"[:MAX_TEXT_CHARS],
+    )
 
 
 async def locate_website(name: str, provider: Optional[SearchProvider]) -> str:

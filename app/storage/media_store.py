@@ -127,7 +127,7 @@ class PostgresMediaStore(MediaStore):
                 "brand_id, data) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
                 "ON CONFLICT (storage_key) DO UPDATE SET data = EXCLUDED.data, sha256 = EXCLUDED.sha256, "
                 "size_bytes = EXCLUDED.size_bytes, mime_type = EXCLUDED.mime_type, width = EXCLUDED.width, "
-                "height = EXCLUDED.height, status = 'active', expired_at = NULL, last_used_at = now() "
+                "height = EXCLUDED.height, status = 'active', expired_at = NULL, last_used_at = now(), created_at = now() "
                 "WHERE media_files.sha256 IS DISTINCT FROM EXCLUDED.sha256 OR media_files.data IS NULL",
                 (key, _KINDS.get(folder, "image"), mime, len(data), width, height, sha,
                  user.user_id if user else None, user.brand_id if user else None, data),
