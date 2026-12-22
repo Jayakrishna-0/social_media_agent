@@ -28,16 +28,28 @@ function PostDetail({ executionId, onClose, onDone }) {
   let body;
   if (error) body = <div className="form-error">{error}</div>;
   else if (!record) body = <p className="muted">Loading…</p>;
-  else if (record.status === "AWAITING_APPROVAL") body = <Approval record={record} onDone={onDone} />;
+  else if (record.status === "AWAITING_APPROVAL") body = <Approval record={record} onDone={onDone} stacked />;
   else {
     body = (
-      <div className="detail-grid" data-view="">
-        <div className="stack"><SummaryBanner record={record} /><DestinationList record={record} /><CaptionPreview record={record} /><WarningsList record={record} /></div>
-        <div className="stack"><ImageBlock record={record} /><VideoSection record={record} /><DetailsList record={record} /></div>
+      <div className="post-detail" data-view="">
+        {/* 1st row: the post's picture and its video side by side (the video a little wider) */}
+        <div className="pd-media">
+          <ImageBlock record={record} />
+          <VideoSection record={record} />
+        </div>
+        {/* 2nd row: the text, one tab per channel */}
+        <div className="pd-card pd-empty-hide"><CaptionPreview record={record} /></div>
+        {/* then the status, where it went and the details */}
+        <SummaryBanner record={record} />
+        <div className="pd-info">
+          <div className="pd-card pd-empty-hide"><DestinationList record={record} /></div>
+          <div className="pd-card"><DetailsList record={record} /></div>
+        </div>
+        <WarningsList record={record} />
       </div>
     );
   }
-  return <DialogFrame open wide title={record?.original_topic || "Post"} onClose={onClose}>{body}</DialogFrame>;
+  return <DialogFrame open wide className="post-dialog" title={record?.original_topic || "Post"} onClose={onClose}>{body}</DialogFrame>;
 }
 
 export default function Posts() {

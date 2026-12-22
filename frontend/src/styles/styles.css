@@ -558,6 +558,11 @@ input[type="time"] { font: inherit; color: var(--text); background: var(--surfac
 .pv-format select, .pv-model select, .format-row select { width: 100%; }
 .pv-actions { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 .pv-actions .btn { width: 100%; justify-content: center; white-space: normal; text-align: center; line-height: 1.2; min-height: 40px; }
+/* Regenerate image / Regenerate content: highlighted in the app's own colours (the --primary tokens) */
+.pv-actions .btn.pv-act { font-weight: 600; transition: background-color .15s, color .15s, border-color .15s; }
+.pv-actions .btn.pv-act { background: var(--primary); border-color: var(--primary); color: #fff; }
+.pv-actions .btn.pv-act:hover:not(:disabled) { background: var(--primary-hover); border-color: var(--primary-hover); }
+.pv-actions .btn.pv-act:disabled { opacity: .55; }
 .pv-ideas { margin-top: 0; }
 .pv-panel { border: 1px solid var(--border); border-radius: 12px; padding: 14px; background: var(--surface-2); display: flex; flex-direction: column; gap: 12px; }
 .pv-panel .field { margin-top: 0; }
@@ -1837,7 +1842,8 @@ html[data-theme="dark"] .video-offer-head small { color: #9aa6bd; }
 /* Bigger post popup: wider and taller, so the full picture frame shows without scrolling */
 #detail-dialog.dialog-wide { width: min(1280px, calc(100vw - 24px)); max-height: calc(100vh - 24px); }
 #detail-dialog .dialog-body { max-height: calc(100vh - 100px); }
-dialog .pv-media { width: min(100%, calc(var(--pv-ratio, 1) * 860px)); }
+/* in a popup (stacked, narrow screens) the picture is at most 420 px (or 46% of the window) tall, so the text and the whole picture fit on screen */
+dialog .pv-media { width: min(100%, calc(var(--pv-ratio, 1) * min(420px, 46vh))); }
 
 /* Schedulings: tabs + the brand panel's intro line */
 .sched-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
@@ -2016,3 +2022,224 @@ html[data-theme="dark"] .dash-fix { color: #f87171; }
 .confirm-actions .btn-primary { padding: 8px 16px; border-radius: 10px; font-size: 14px; font-weight: 600; }
 .search-draft-note { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: #fef3c7; color: #78350f; font-size: 14px; line-height: 20px; }
 html[data-theme="dark"] .search-draft-note { background: #3a2d0f; color: #fcd34d; }
+
+/* Post popup: row 1 = picture + video (video a little wider, both frames the same height), row 2 = text tabs, then status/details */
+.post-detail { display: flex; flex-direction: column; gap: 16px; }
+.post-detail .pd-media { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 16px; align-items: stretch; }
+.post-detail .pd-media > div, .post-detail .pd-card { background: var(--surface, #fff); border: 1px solid var(--border); border-radius: 14px; padding: 16px; min-width: 0; }
+.post-detail .pd-media > .video-section:empty { display: none; }
+/* only one of the two (picture or video): it takes the row, centred, at a comfortable width */
+.post-detail .pd-media:has(> :only-child), .post-detail .pd-media:has(> .video-section:empty) { grid-template-columns: minmax(0, 1fr); }
+.post-detail .pd-media > :only-child, .post-detail .pd-media:has(> .video-section:empty) > div:first-child { width: min(100%, 720px); justify-self: center; }
+/* the post popup is wider, so the video has room */
+.post-dialog.dialog-wide { width: min(1200px, calc(100vw - 32px)); }
+/* Same frame height for picture and video, so the row lines up: the video frame is 16:9 in the 3fr column, and the
+   picture frame 37:32 in the 2fr column comes out the same height. Each keeps its own shape inside (no cropping). */
+.post-detail .pd-media .post-image, .post-detail .pd-media .post-video {
+  width: 100%; height: auto; max-height: none; object-fit: contain; border-radius: 10px; border: 1px solid var(--border); display: block;
+}
+.post-detail .pd-media .post-image { aspect-ratio: 37 / 32; }
+.post-detail .pd-media .post-video { aspect-ratio: 16 / 9; }
+/* alone in the row: its own natural shape, not too tall */
+.post-detail .pd-media > :only-child .post-image, .post-detail .pd-media:has(> .video-section:empty) .post-image { aspect-ratio: auto; max-height: 560px; }
+.post-detail .pd-media .post-image { background: var(--surface-2); }
+.post-detail .pd-media .post-video { background: #000; }
+.post-detail .pd-media .hint { margin: 10px 0 0; }
+.post-detail .pd-media .section-title, .post-detail .pd-card .section-title { margin-top: 0; }
+.post-detail .preview-text { max-height: 360px; }
+.post-detail .pd-info { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.post-detail .pd-empty-hide:empty { display: none; }
+.post-detail .pd-info:has(> .pd-empty-hide:empty) { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 760px) {
+  .post-detail .pd-media, .post-detail .pd-info { grid-template-columns: minmax(0, 1fr); }
+  .post-detail .pd-media .post-image { aspect-ratio: auto; max-height: 480px; }
+}
+html[data-theme="dark"] .post-detail .pd-media > div, html[data-theme="dark"] .post-detail .pd-card { background: #131c2e; border-color: #2a3650; }
+
+/* One channel only: there are no ‹ › arrows, so drop the space kept for them and let the post use the full width */
+.pv-stage.pv-single, .draft-media-col .pv-stage.pv-single { padding-inline: 0; }
+.pv-stage.pv-single .pv-card { padding: 22px; gap: 16px; }
+.pv-stage.pv-single .pv-inline { min-height: 220px; }
+/* in a popup the text box keeps its normal height, so the whole post fits on screen */
+dialog .pv-stage.pv-single .pv-inline { min-height: 0; }
+/* popup preview: tighter spacing around the post, so the bigger picture still fits on screen */
+dialog .pv-stage.pv-single .pv-card { padding: 16px 20px; gap: 10px; }
+dialog .pv-inline-hint { margin-top: 2px; }
+/* popup preview on wide screens: text on the left, a bigger picture/video on the right, so the whole post shows at once.
+   The picture sets the height; the text box stretches to exactly the same height (and scrolls when the text is longer). */
+@media (min-width: 1000px) {
+  dialog .pv-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto 1fr auto;
+    column-gap: 24px; row-gap: 10px; align-items: start; }
+  dialog .pv-card > .pv-head { grid-column: 1 / -1; grid-row: 1; }
+  /* as tall as the window allows (up to 640 px), at most 600 px wide; it keeps its own shape */
+  dialog .pv-card > .pv-media { grid-column: 2; grid-row: 2 / span 2; margin: 0;
+    width: min(600px, calc(var(--pv-ratio, 1) * min(640px, 100vh - 260px))); }
+  dialog .pv-card > .pv-inline-wrap, dialog .pv-card > .pv-text { grid-column: 1; grid-row: 2 / span 2; align-self: stretch; }
+  dialog .pv-card > .pv-note { grid-column: 1; grid-row: 4; }
+  /* contain: size = the text never makes the row taller than the picture; it scrolls instead */
+  dialog .pv-card > .pv-inline-wrap { display: flex; flex-direction: column; contain: size; min-height: 200px; }
+  dialog .pv-card > .pv-inline-wrap > .pv-inline, dialog .pv-stage.pv-single .pv-inline { flex: 1 1 auto; height: auto; min-height: 0; max-height: none; resize: none; overflow: auto; }
+  dialog .pv-card > .pv-text { contain: size; min-height: 200px; max-height: none; overflow: auto; }
+}
+
+/* ---- Feed draft card: the two columns line up exactly ----
+   row 1 (44 px): channel logos (with the ‹ › arrows at its ends) | "TEXT"
+   row 2: the preview card | headline + text box + suggestions, both ending on the same line */
+.draft-media-col .pv-draft, .draft-media-col .pv-shell { height: 100%; }
+.draft-media-col .pv-shell { position: relative; display: flex; flex-direction: column; gap: 12px; }
+.draft-media-col .pv-tabs { height: 44px; padding: 0 52px; margin: 0; align-items: center; flex-wrap: nowrap; overflow: hidden; }
+/* the arrows sit at the two ends of the logo row, so the card (and its video) gets the full column width */
+.draft-media-col .pv-stage, .draft-media-col .pv-stage.pv-single { position: static; padding-inline: 0; flex: 1; display: flex; }
+.draft-media-col .pv-stage > .pv-nav { position: absolute; top: 2px; margin: 0; }
+.draft-media-col .pv-stage > .pv-nav:first-child { left: 0; }
+.draft-media-col .pv-stage > .pv-nav:last-child { right: 0; }
+.draft-media-col .pv-dots { display: none; }
+.draft-media-col .pv-slide { flex: 1; display: flex; align-items: stretch; }
+.draft-media-col .pv-slide > .pv-card { flex: 1; height: auto; }
+/* spare height in the card goes to the picture/video area, which centres it */
+.draft-media-col .pv-card { display: flex; flex-direction: column; }
+.draft-media-col .pv-media { flex: none; width: 100%; }
+.draft-text { gap: 12px; }
+.draft-text > .section-title { height: 44px; display: flex; align-items: center; margin: 0; }
+.draft-text > h3 { margin: 0; }
+/* the post text box takes the spare height; the suggestion box stays small */
+.draft-text > textarea { flex: 1 1 auto; min-height: 220px; }
+.draft-text .suggest { margin-top: 0; }
+.draft-text .suggest textarea { flex: none; height: 64px; min-height: 64px; resize: vertical; }
+.draft-text .draft-count { margin-top: -6px; }
+@media (max-width: 860px) { .draft-media-col .pv-draft, .draft-media-col .pv-shell { height: auto; } }
+/* "Regenerate text" and "Regenerate image": two equal buttons side by side */
+.draft-text .suggest-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.draft-text .suggest-actions .btn { width: 100%; justify-content: center; margin: 0; }
+/* Draft card: the suggestion box matches the picture/video beside it (--media-h is measured in DraftCard.jsx);
+   the post text box above it then matches the post text on the left. */
+.draft-media-col .pv-card > .pv-media { margin-top: auto; }  /* spare card height goes above the picture, so it ends at the card's bottom */
+.draft-text > textarea { min-height: 120px; }
+.draft-text .suggest { height: var(--media-h, auto); min-height: fit-content; flex: none; display: flex; flex-direction: column; gap: 8px; box-sizing: border-box; }
+.draft-text .suggest .field-label, .draft-text .suggest .suggest-chips { margin: 0; }
+.draft-text .suggest textarea { flex: 1 1 auto; height: auto; min-height: 56px; resize: none; }
+@media (max-width: 860px) { .draft-text .suggest { height: auto; } .draft-text .suggest textarea { flex: none; height: 64px; } }
+
+/* ---- Feed draft card: label and headline sit above the text box; the text box starts level with the preview card's
+   top edge and the suggestion box ends level with its bottom edge, starting where the video starts.
+   Sizes are measured in DraftCard.jsx. */
+.draft-text-head { height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.draft-text-head .section-title { height: auto; margin: 0; }
+.draft-text-head .draft-count { margin: 0; gap: 12px; justify-content: flex-end; }
+.draft-text-top h3 { margin: 0; }
+.draft.mirrored .draft-media-col .pv-card > .pv-media { margin-top: 0; }  /* no stretching: the measured gap stays fixed */
+.draft.mirrored .draft-text { gap: 0; padding-top: var(--right-pad, 0px); }
+.draft.mirrored .draft-media-col { padding-top: var(--left-shift, 0px); }
+.draft.mirrored .draft-text-head { margin-bottom: 4px; }
+.draft.mirrored .draft-text-top { padding-bottom: 12px; min-width: 0; }
+.draft.mirrored .draft-text-top h3 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.draft.mirrored .draft-text > textarea { flex: none; box-sizing: border-box; height: var(--ta-h); min-height: 0; margin: 0; width: 100%; resize: none; overflow: auto; }
+.draft.mirrored .draft-text .suggest { flex: none; box-sizing: border-box; height: var(--sg-h); min-height: 0; margin: 12px 0 0; width: 100%; overflow: auto; }
+
+/* Create screen review panel (narrow): the post card uses the full panel width. The ‹ › arrows move inside the
+   card's top corners, next to the centred channel name, instead of taking 48px on each side, so the text,
+   picture and video all get wider (and a video taller with it). */
+/* Every channel preview (Create panel, post popup; the Feed draft card has its own layout): no 48px kept on each
+   side for the arrows; they sit inside the card's top corners, beside the centred channel name. */
+.pv-stage:not(.draft-media-col .pv-stage) { padding-inline: 0; }
+.pv-stage:not(.draft-media-col .pv-stage) > .pv-nav { top: 10px; width: 32px; height: 32px; font-size: 22px; z-index: 3; }
+.pv-stage:not(.draft-media-col .pv-stage) > .pv-nav:first-child { left: 10px; }
+.pv-stage:not(.draft-media-col .pv-stage) > .pv-nav:last-child { right: 10px; }
+.pv-stage:not(.pv-single):not(.draft-media-col .pv-stage) .pv-head { padding-inline: 40px; min-height: 32px; }
+.result .pv-stage .pv-card { padding: 14px; gap: 12px; }
+.result > .card { padding-inline: 16px; }
+/* the picture/video runs edge to edge across the post card (as LinkedIn and Instagram show it); tall media stays centred */
+.result .pv-stage .pv-card > .pv-media { --pv-full: min(calc(100% + 28px), calc(var(--pv-ratio, 1) * 640px));
+  width: var(--pv-full); max-width: none; margin-inline: calc((100% - var(--pv-full)) / 2); border-radius: 0; }
+
+/* Editable post text: a pencil sits in the text box's top-right corner instead of the "You can edit this text" line.
+   The text keeps clear of it; the resize handle keeps the bottom-right corner. */
+.pv-inline-wrap { position: relative; }
+.pv-inline-wrap > .pv-inline { padding-right: 38px; }
+.pv-inline-icon { position: absolute; top: 8px; right: 8px; width: 26px; height: 26px; display: grid; place-items: center;
+  border-radius: 7px; background: var(--surface-2); color: var(--muted); pointer-events: none; transition: color .15s, background .15s; }
+.pv-inline-wrap:hover > .pv-inline-icon, .pv-inline-wrap:focus-within > .pv-inline-icon { color: var(--primary, #1d4ed8); background: var(--surface); }
+.pv-inline:disabled ~ .pv-inline-icon { display: none; }
+
+/* Create screen: a wider preview column (460px -> 540px) so the post preview is bigger; the form keeps the rest */
+@media (min-width: 1101px) { .create-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 540px); } }
+
+/* Create screen, empty preview: a smaller sparkle badge with a gentler float */
+.result-empty .empty-art { width: 36px; height: 36px; animation-name: app-float-sm; }
+.result-empty .empty-art svg { width: 18px; height: 18px; }
+.result-empty h3 { margin-top: 8px; }
+@keyframes app-float-sm { 50% { transform: translateY(-2px); } }
+/* the live preview inside it uses the box's full width (the box centres its other content, which shrank the preview) */
+.result > .result-empty { padding-inline: 16px; }
+.result-empty .draft-preview { align-self: stretch; width: 100%; text-align: left; }
+.result-empty .draft-preview .pv-text { font-size: 14px; max-height: 140px; }
+/* the picture is at most 300px (or 36% of the window) tall, so the whole post shows at once; its width follows its shape */
+.result-empty .pv-stage .pv-card > .pv-media { --pv-full: min(calc(100% + 28px), calc(var(--pv-ratio, 1) * min(300px, 36vh))); }
+
+/* "Ready to review · not posted yet": one compact line with the ! badge, and room before the preview title */
+.banner.banner-review, #result-body .banner-review { align-items: center; padding: 8px 12px; gap: 8px; font-size: 13px; margin-bottom: 14px; }
+#result-body .banner-review::before { width: 18px; height: 18px; font-size: 11px; }
+.banner.banner-review strong { display: inline; font-size: 14px; }
+.banner.banner-review span { color: inherit; opacity: .85; }
+
+/* Post + Video: the post's picture and the video side by side, in two frames of the same size */
+.pv-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; width: 100%; }
+.pv-pair-item { margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.pv-pair-item > figcaption { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+/* both frames keep the video's shape: as wide as the column, but never taller than --pair-h (the width follows) */
+.pv-pair { --pair-h: min(440px, 52vh); }
+.pv-pair-frame { position: relative; width: min(100%, calc(var(--pv-ratio, 1) * var(--pair-h))); margin-inline: auto; border-radius: 10px;
+  overflow: hidden; background: var(--surface-2); display: grid; place-items: center; }
+.pv-pair-frame > img, .pv-pair-frame > video { width: 100%; height: 100%; display: block; object-fit: contain; }
+.pv-pair-video { background: #000; }
+.pv-pair-video > .pv-placeholder { color: #cbd5e1; }
+.pv-pair-frame > .pv-placeholder { padding: 10px; font-size: 12px; }
+/* live preview before creating: the pair stays short enough to see the whole post */
+.result-empty .pv-pair { --pair-h: min(260px, 32vh); }
+/* wide popup: the pair takes the picture's place on the right */
+@media (min-width: 1000px) {
+  dialog .pv-card > .pv-pair { grid-column: 2; grid-row: 2 / span 2; width: min(760px, 56vw); }
+}
+/* Create, Post + Video: post (left, narrower) | video (right, wider), then the text box below */
+.pv-pair.pv-pair-stacked { display: flex; }
+@media (min-width: 1000px) {
+  dialog .pv-card.pv-card-pair { display: flex; flex-direction: column; gap: 10px; align-items: stretch; }
+  dialog .pv-card.pv-card-pair > .pv-pair { width: 100%; }
+  dialog .pv-card.pv-card-pair > .pv-inline-wrap, dialog .pv-card.pv-card-pair > .pv-text { contain: none; min-height: 160px; }
+}
+
+/* ---- Create, Post + Video: preview on top at full width (post | video, equal size), all the options listed below ---- */
+.create-grid.pair-mode { grid-template-columns: minmax(0, 1fr); }
+.create-grid.pair-mode > .result { order: -1; }
+.pair-mode .result-empty { min-height: 0; padding-block: 16px; gap: 2px; }
+.pair-mode .result-empty .empty-art { display: none; }
+.pair-mode .result-empty h3 { margin-top: 0; }
+.pair-mode .result-empty .draft-preview { margin-top: 10px; }
+.pair-mode .result-empty .pv-pair { --pair-h: min(300px, 30vh); }
+.pair-mode .pv-pair { --pair-h: min(420px, 44vh); gap: 16px; }
+@media (min-width: 981px) {
+  /* one page that scrolls normally: the preview at the top, the options below (the Create post bar stays pinned at the bottom) */
+  .create-grid.pair-mode { height: auto; align-items: start; }
+  .create-grid.pair-mode > .create-pane, .create-grid.pair-mode > .result { height: auto; max-height: none; overflow: visible; padding: 0; }
+}
+/* after generating (Post + Video on top): both frames fill their half and are a little taller;
+   the post picture covers its frame fully, the video stays whole (black bars if its shape differs) */
+.pair-mode .pv-pair-frame { width: 100%; height: min(400px, 48vh); }
+.pair-mode .pv-pair-frame:not(.pv-pair-video) > img { position: absolute; inset: 0; width: 100%; height: 100%; max-height: none; object-fit: cover; object-position: center top; }
+/* Create and Posts, Post + Video: the post on the left in its own shape and size (as in a post-only preview),
+   the video on the right, both the same height (at most --pair-h; smaller when the row is too narrow); text below */
+.pv-card .pv-pair.pv-pair-stacked { --pair-h: min(540px, 62vh); gap: 14px; align-items: flex-start;
+  width: 100%; max-width: calc((var(--pv-post) + var(--pv-video)) * var(--pair-h) + 14px); margin-inline: auto; }
+.result-empty .pv-card .pv-pair.pv-pair-stacked { --pair-h: min(300px, 36vh); }  /* live preview before creating, as post-only */
+.pv-card .pv-pair.pv-pair-stacked .pv-pair-item { min-width: 0; }
+/* Create: the same sizes, top to bottom: post, then video (same height as the post), then the text box */
+.pv-card .pv-pair.pv-pair-stacked.pv-pair-column { flex-direction: column; align-items: center; max-width: none;
+  --pair-h: min(340px, 42vh); }  /* the same size as the side-by-side pair in the Posts section */
+.result-empty .pv-card .pv-pair.pv-pair-stacked.pv-pair-column { --pair-h: min(300px, 36vh); }
+/* Create, side by side: no bigger than the same pair in the Posts popup (Create's page is wider) */
+.pair-mode .pv-card .pv-pair.pv-pair-stacked { --pair-h: min(340px, 42vh); }
+.pair-mode .result-empty .pv-card .pv-pair.pv-pair-stacked { --pair-h: min(300px, 36vh); }
+.pv-card .pv-pair.pv-pair-stacked.pv-pair-column .pv-pair-item { flex: none; }
+.pv-card .pv-pair.pv-pair-stacked .pv-pair-frame { width: 100%; height: auto; margin: 0; }
+.pv-card .pv-pair.pv-pair-stacked .pv-pair-frame > img,
+.pv-card .pv-pair.pv-pair-stacked .pv-pair-frame > video { position: static; width: 100%; height: 100%; max-height: none; object-fit: contain; }

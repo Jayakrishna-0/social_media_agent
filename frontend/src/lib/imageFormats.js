@@ -6,12 +6,12 @@ import { api } from "../api.js";
  * This copy only paints the first screen before that answer arrives; keep it in step with the server. */
 const FALLBACK_FORMATS = {
   linkedin: {
-    default: { width: 1080, height: 1080, ratio: "1:1", label: "Square post" },
-    portrait: { width: 1080, height: 1350, ratio: "4:5", label: "Portrait post" },
+    default: { width: 1080, height: 1350, ratio: "4:5", label: "Portrait post" },
+    square: { width: 1080, height: 1080, ratio: "1:1", label: "Square post" },
   },
   instagram: {
-    default: { width: 1080, height: 1080, ratio: "1:1", label: "Feed square" },
-    portrait: { width: 1080, height: 1350, ratio: "4:5", label: "Feed portrait" },
+    default: { width: 1080, height: 1350, ratio: "4:5", label: "Feed portrait" },
+    square: { width: 1080, height: 1080, ratio: "1:1", label: "Feed square" },
     story: { width: 1080, height: 1920, ratio: "9:16", label: "Story / Reel" },
   },
   whatsapp: {
@@ -19,8 +19,8 @@ const FALLBACK_FORMATS = {
     status: { width: 1080, height: 1920, ratio: "9:16", label: "Status" },
   },
   twitter: {
-    default: { width: 1080, height: 1080, ratio: "1:1", label: "Square post" },
-    landscape: { width: 1600, height: 900, ratio: "16:9", label: "Landscape post" },
+    default: { width: 1600, height: 900, ratio: "16:9", label: "Landscape post" },
+    square: { width: 1080, height: 1080, ratio: "1:1", label: "Square post" },
   },
 };
 

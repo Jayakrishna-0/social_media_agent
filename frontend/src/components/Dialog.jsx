@@ -20,9 +20,9 @@ export function Dialog({ open, onClose, className = "", children, ...rest }) {
 }
 
 /* Header + close button + body, the layout of the post detail dialog. */
-export function DialogFrame({ title, onClose, children, wide = false, open }) {
+export function DialogFrame({ title, onClose, children, wide = false, open, className = "" }) {
   return (
-    <Dialog open={open} onClose={onClose} className={wide ? "dialog-wide" : ""}>
+    <Dialog open={open} onClose={onClose} className={`${wide ? "dialog-wide" : ""} ${className}`.trim()}>
       <div className="dialog-head">
         <h2>{title}</h2>
         <button className="icon-btn" type="button" aria-label="Close" onClick={onClose}>×</button>

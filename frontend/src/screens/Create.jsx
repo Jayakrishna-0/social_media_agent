@@ -9,6 +9,14 @@ import { PREVIEW_ORDER, VIDEO_ASPECT_FOR, formatOf, useImageFormats } from "../l
 import { FREQUENCY, RUNNING, fmtDate, sleep } from "../lib/format.js";
 import { Progress, followExecution } from "./create/Progress.jsx";
 
+/* The post being made right now, kept for this browser tab so Create can resume it after visiting other pages. */
+const JOB_KEY = "create.runningJob";
+const saveJob = (job) => { try { sessionStorage.setItem(JOB_KEY, JSON.stringify(job)); } catch { /* storage full or off */ } };
+const forgetJob = () => { try { sessionStorage.removeItem(JOB_KEY); } catch { /* ignore */ } };
+const readJob = () => {
+  try { const job = JSON.parse(sessionStorage.getItem(JOB_KEY) || "null"); return job?.id ? job : null; } catch { return null; }
+};
+
 const SOURCES = [
   { key: "topic", icon: "#", title: "Topic", desc: "A subject to research and write about" },
   { key: "website", icon: "🔗", title: "Website", desc: "A link or site name to post about" },
@@ -206,7 +214,42 @@ export default function Create() {
   const focusPanel = useRef(false);
   const form = useRef(null);
 
-  useEffect(() => () => { alive.current = false; }, []);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+
+  /* Follow a post being made until it is ready, then show it for review (or the result).
+   * The job is remembered for this browser tab, so leaving Create and coming back shows the same progress. */
+  async function track(executionId, withVideo, mode) {
+    setResult({ kind: "progress", steps: {}, errors: [], video: withVideo });
+    const record = await followExecution(executionId,
+      (status) => setResult({ kind: "progress", steps: status.steps || {}, errors: status.errors || [], video: withVideo }),
+      () => !alive.current);
+    if (!record || !alive.current) return;  // left the page: the job stays saved and resumes on return
+    forgetJob();
+    if (record.status === "AWAITING_APPROVAL") {
+      setResult({ kind: "approval", record });
+      toast("Your post is ready for review");
+      return;
+    }
+    let schedule = null;
+    if (mode === "repeat" && !RUNNING.has(record.status)) schedule = await findSchedule(record.execution_id);
+    if (!alive.current) return;
+    setResult({ kind: "result", record, schedule, expectSchedule: mode === "repeat" });
+  }
+
+  // Back on Create while a post is still being made: restore the form and keep showing its progress.
+  const resumed = useRef(false);
+  useEffect(() => {
+    const job = readJob();
+    if (!job || resumed.current) return;
+    resumed.current = true;
+    if (job.f) setF((cur) => ({ ...cur, ...job.f }));
+    if (job.source) setSource(job.source);
+    if (job.when) setWhen(job.when);
+    setBusy(true);
+    track(job.id, job.video, job.when)
+      .catch((err) => { if (!alive.current) return; forgetJob(); setResult(null); setError(err.message); })
+      .finally(() => { if (alive.current) setBusy(false); });
+  }, []);  // eslint-disable-line react-hooks/exhaustive-deps
 
   const set = (name) => (event) => {
     const t = event.target;
@@ -222,6 +265,14 @@ export default function Create() {
   const platforms = CHANNELS.map((c) => c[0]).filter((p) => f.platforms[p]);
   const draftPlatforms = PREVIEW_ORDER.filter((p) => f.platforms[p]);
   const video = f.video_choice !== "none";
+  // Post + Video, once both are made: the preview (post | video, equal size) goes on top at full width and the
+  // options are listed below it. While the options are being chosen (and while it is being made) the layout stays as is.
+  const made = (result?.kind === "approval" || result?.kind === "result") ? result.record : null;
+  const pairMode = Boolean(made?.image_path && made?.video_path
+    && !["video_only", "image_only"].includes(made.preferences?.media_mix));
+  useEffect(() => {
+    if (pairMode) window.scrollTo({ top: 0, behavior: "smooth" });  // show the finished post and video at the top
+  }, [pairMode]);
   const upload = f.image_choice === "upload";
 
   // The file's preview (in the upload box and in the draft preview)
@@ -369,22 +420,11 @@ export default function Create() {
         toast("Schedule created");
         return;
       }
-      setResult({ kind: "progress", steps: {}, errors: [], video });
-      const record = await followExecution(body.execution_id,
-        (status) => setResult({ kind: "progress", steps: status.steps || {}, errors: status.errors || [], video }),
-        () => !alive.current);
-      if (!record || !alive.current) return;
-      if (record.status === "AWAITING_APPROVAL") {
-        setResult({ kind: "approval", record });
-        toast("Your post is ready for review");
-        return;
-      }
-      let schedule = null;
-      if (when === "repeat" && !RUNNING.has(record.status)) schedule = await findSchedule(record.execution_id);
-      if (!alive.current) return;
-      setResult({ kind: "result", record, schedule, expectSchedule: when === "repeat" });
+      saveJob({ id: body.execution_id, video, when, source, f });
+      await track(body.execution_id, video, when);
     } catch (err) {
       if (!alive.current) return;
+      forgetJob();
       setResult(null);
       if (errorCode(err) === "website_blocked") {  // e.g. a schedule starting later reads the site when it is made
         setBlocked({ site: err.body.detail.website || f.website.trim(), searchAvailable: true });
@@ -407,7 +447,7 @@ export default function Create() {
         </div>
       </div>
 
-      <div className="create-grid">
+      <div className={`create-grid${pairMode ? " pair-mode" : ""}`}>
         <form id="create-form" className="stack create-pane" noValidate ref={form} onSubmit={submit}>
           {/* 1. Source */}
           <div className="card">
@@ -538,11 +578,11 @@ export default function Create() {
                     {VIDEO_VOICES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                   </select>
                 </label>
-                <p className="hint">Sound effects are off unless you tick the box. The voice-over is made by Google Gemini, or by a free Microsoft voice when Gemini is unavailable; nothing runs on this PC.</p>
-                <p className="hint">Takes 3 to 6 minutes and uses Claude credits. With “Let me review it first” on, you see the video before anything is posted.</p>
+                <p className="hint">Sound effects are off unless ticked. Voice-over by Google Gemini (or a free Microsoft voice).</p>
+                <p className="hint">Takes 3–6 minutes and uses Claude credits. Turn on “Let me review it first” to check the video before it posts.</p>
               </div>
             )}
-            <p className="hint">You can also add a video later: open any post and press <strong>Generate video</strong>.</p>
+            <p className="hint">Add a video later from any post with <strong>Generate video</strong>.</p>
           </div>
 
           {/* 5. When */}
@@ -651,7 +691,7 @@ export default function Create() {
                 <svg viewBox="0 0 24 24" width="28" height="28" fill="currentColor"><path d="M12 2l1.8 5.2L19 9l-5.2 1.8L12 16l-1.8-5.2L5 9l5.2-1.8zM19 14l.9 2.6 2.6.9-2.6.9L19 21l-.9-2.6-2.6-.9 2.6-.9zM5 15l.7 2.3L8 18l-2.3.7L5 21l-.7-2.3L2 18l2.3-.7z" /></svg>
               </div>
               <h3>Your post will appear here</h3>
-              <p>Choose a topic and channels on the left, then click Create post to generate your draft. You’ll see each step as it happens.</p>
+              <p>Pick a topic and channels, then click Create post.</p>
               <div id="draft-preview" className="draft-preview" aria-label="Preview of your post by channel">
                 <DraftPreview platforms={draftPlatforms} formats={{}} text={draftText} upload={uploadUrl}
                   imageKind={IMAGE_KIND[f.image_choice] || "image"} videoAspect={video ? videoAspect : null}
@@ -662,7 +702,7 @@ export default function Create() {
           {result && (
             <div id="result-body">
               {result.kind === "progress" && <Progress steps={result.steps} errors={result.errors} video={result.video} />}
-              {result.kind === "approval" && <Approval record={result.record} />}
+              {result.kind === "approval" && <Approval record={result.record} stacked />}
               {result.kind === "result" && <ResultPanel record={result.record} schedule={result.schedule} expectSchedule={result.expectSchedule} />}
               {result.kind === "scheduled" && (
                 <div className="card stack">

@@ -180,6 +180,19 @@ function useVideoUrl(videoPath) {
   return state;
 }
 
+/** The video note, short: "Voice: Andrew (Microsoft)." and the first sentence of the summary, without format codes. */
+function shortVideoSummary(text) {
+  let t = String(text)
+    .replace(/Voice: Microsoft [a-z]{2}-[A-Z]{2}-(\w+?)(?:Multilingual)?Neural \(Gemini was unavailable\)\./, "Voice: $1 (Microsoft).")
+    .replace(/\bF\d\s[^:]*:\s*/, "");  // "F1 capability drop (compressed): "
+  const [voice, rest] = t.startsWith("Voice:") ? [t.slice(0, t.indexOf(".") + 1), t.slice(t.indexOf(".") + 1).trim()] : ["", t];
+  let first = (rest.match(/^.*?[.!?](?=\s|$)/) || [rest])[0];
+  const cut = first.slice(40).search(/,\s| while | as | with /);  // keep the main clause only
+  if (cut >= 0) first = `${first.slice(0, 40 + cut).trim()}.`;
+  const short = first.length > 130 ? `${first.slice(0, 127).replace(/\s+\S*$/, "")}…` : first;
+  return [voice, short.charAt(0).toUpperCase() + short.slice(1)].filter(Boolean).join(" ");
+}
+
 function VideoInfo({ record, withPlayer }) {
   const claims = record.video_claims_needing_check || [];
   const file = String(record.video_path).replace(/\\/g, "/").split("/").pop();
@@ -190,7 +203,7 @@ function VideoInfo({ record, withPlayer }) {
       {withPlayer && status !== "none" ? (status === "failed"
         ? <p className="muted">Video could not be loaded.</p>
         : <video className="post-video" controls playsInline preload="metadata" src={url || undefined} />) : null}
-      {record.video_summary ? <p className="hint">{record.video_summary}</p> : null}
+      {record.video_summary ? <p className="hint">{shortVideoSummary(record.video_summary)}</p> : null}
       <div className="preview-tools">
         {status === "ready" ? <a className="btn btn-ghost btn-sm" download={file} href={url}>Download video</a> : null}
       </div>
@@ -384,7 +397,7 @@ export function ResultPanel({ record, schedule = null, expectSchedule = false, q
 }
 
 /* ------------------------------------------------------------ review/approve */
-export function Approval({ record, onDone }) {
+export function Approval({ record, onDone, stacked = false, column = false }) {
   const toast = useToast();
   const confirm = useConfirm();
   const [rec, setRec] = useState(record);
@@ -434,11 +447,11 @@ export function Approval({ record, onDone }) {
 
   return (
     <div className="card" data-view="">
-      <div className="banner banner-warn" role="status">
-        <div><strong>Ready for your review.</strong> <span>Nothing has been posted yet.</span></div>
+      <div className="banner banner-warn banner-review" role="status">
+        <div><strong>Ready to review</strong> <span>· not posted yet</span></div>
       </div>
       {rec.pending_schedule ? <p className="hint">Approving also starts the repeating schedule.</p> : null}
-      <PlatformPreview record={rec} editable onRecord={setRec} />
+      <PlatformPreview record={rec} editable onRecord={setRec} stacked={stacked} column={column} />
       <VideoSection record={rec} player={false} onRecord={setRec} />
       {skipped.length ? (
         <div className="skip-block">

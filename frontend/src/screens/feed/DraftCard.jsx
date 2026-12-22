@@ -36,6 +36,54 @@ export default function DraftCard({ record: r, channels = [], onReplace, onLeave
   const [error, setError] = useState("");
   const [leaving, setLeaving] = useState(false);
   const plannedAhead = r.planned_for && new Date(r.planned_for) > new Date(Date.now() + 60000);
+  // The right column mirrors the preview card on the left: the text box gets the exact size of the post text, the
+  // suggestion box the exact size of the picture/video, with the card's inner spacing. Measured, because every post's
+  // text length and picture shape differ.
+  const cardRef = useRef(null);
+  useEffect(() => {
+    const el = cardRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return undefined;
+    const VARS = ["--left-shift", "--right-pad", "--ta-h", "--sg-h"];
+    const GAP = 12; // space between the text box and the suggestion box
+    const measure = () => {
+      const card = el.querySelector(".draft-media-col .pv-card");
+      const media = card?.querySelector(".pv-media");
+      const right = el.querySelector(".draft-text");
+      const box = right?.querySelector(":scope > textarea");
+      if (!card || !media || !right || !box || window.matchMedia("(max-width: 860px)").matches) {
+        VARS.forEach((v) => el.style.removeProperty(v));
+        el.classList.remove("mirrored");
+        return;
+      }
+      const c = card.getBoundingClientRect(), m = media.getBoundingClientRect();
+      const r = right.getBoundingClientRect(), b = box.getBoundingClientRect();
+      const px = (n) => `${Math.max(0, n).toFixed(2)}px`;
+      const num = (v) => parseFloat(el.style.getPropertyValue(v)) || 0;
+      // The label and headline sit above the text box; the text box starts level with the left
+      // card's top edge. Whichever side is shorter above its box gets pushed down to match.
+      // Whole pixels and a 1px dead band, so the push can't feed back into itself.
+      const shift = num("--left-shift"), pad = num("--right-pad");
+      const need = b.top - r.top - pad;        // space the label + headline take on the right
+      const have = c.top - shift - r.top;      // space above the left card without any push
+      let newShift = Math.max(0, Math.ceil(need - have));
+      let newPad = Math.max(0, Math.ceil(have - need));
+      if (Math.abs(newShift - shift) < 1) newShift = shift;
+      if (Math.abs(newPad - pad) < 1) newPad = pad;
+      el.style.setProperty("--left-shift", px(newShift));
+      el.style.setProperty("--right-pad", px(newPad));
+      // Text box: card top down to the video; suggestions: video top down to the card's bottom edge.
+      el.style.setProperty("--ta-h", px(m.top - c.top - GAP));
+      el.style.setProperty("--sg-h", px(c.bottom - m.top));
+      el.classList.add("mirrored");
+    };
+    const sizes = new ResizeObserver(measure);
+    sizes.observe(el);
+    const col = el.querySelector(".draft-media-col");
+    const swaps = new MutationObserver(() => { const m = col?.querySelector(".pv-media"); if (m) sizes.observe(m); measure(); });
+    if (col) swaps.observe(col, { childList: true, subtree: true });
+    measure();
+    return () => { sizes.disconnect(); swaps.disconnect(); };
+  }, []);
   const [mode, setMode] = useState("once");
   const [recurrence, setRecurrence] = useState("daily");
   const [start, setStart] = useState(plannedAhead ? toIstInput(new Date(r.planned_for)) : "");
@@ -47,7 +95,6 @@ export default function DraftCard({ record: r, channels = [], onReplace, onLeave
   const head = (
     <div className="draft-head">
       <div><span className="mention-inline">@{brand ? brand.name : "brand"}</span> <span className="feed-topic">{`· ${pillarOf(r)}`}</span></div>
-      <span className="when">{r.planned_for ? <>Planned for <strong>{whenLabel(r.planned_for)}</strong></> : null}</span>
     </div>
   );
 
@@ -139,23 +186,24 @@ export default function DraftCard({ record: r, channels = [], onReplace, onLeave
   const labels = mode === "once" ? ["Schedule", "Post now"] : ["Schedule posts", "Post now and repeat"];
 
   return (
-    <div className={`card draft${busy ? " busy" : ""}${leaving ? " leaving" : ""}`} data-id={r.execution_id}>
+    <div ref={cardRef} className={`card draft${busy ? " busy" : ""}${leaving ? " leaving" : ""}`} data-id={r.execution_id}>
       {head}
       <div className="draft-media-col">
         <ChannelPreview record={r} platforms={shown} fallback={platforms[0]} texts={texts} rejected={rejectedMap} active={active} onActive={setActive} />
       </div>
       <div className="draft-text">
-        <p className="section-title">Text</p>
-        {r.content_headline ? <h3>{r.content_headline}</h3> : null}
+        {/* row 1, level with the channel logos: the title and the save state / character count */}
+        <div className="draft-text-head">
+          <p className="section-title">Edit your content here</p>
+          <div className={`draft-count${main && value.length > max ? " over" : ""}`}>
+            {main ? <><span>{saved[main] !== value ? "Unsaved changes" : "Saved"}</span><span>{`${value.length} / ${max}`}</span></> : null}
+          </div>
+        </div>
+        {/* level with the card's channel name, then the text box (same size as the post text on the left) */}
+        <div className="draft-text-top">{r.content_headline ? <h3 title={r.content_headline}>{r.content_headline}</h3> : null}</div>
         <textarea aria-label="Post text" value={value} disabled={!main}
                     onChange={(e) => { texts[main] = e.target.value; redraw(); }}
           onBlur={() => { saveEdits().catch((err) => setError(err.message)); }} />
-        <div className={`draft-count${main && value.length > max ? " over" : ""}`}>
-          {main ? <><span>{saved[main] !== value ? "Unsaved changes" : "Saved"}</span><span>{`${value.length} / ${max}`}</span></> : null}
-        </div>
-        {skipped.length ? (
-          <p className="hint">{`Won’t be posted: ${skipped.map(([p, why]) => `${PLATFORMS[p]?.label || p} (${why})`).join("; ")}`}</p>
-        ) : null}
         <div className="suggest">
           <label className="field-label">Suggestions for the AI <em className="muted">(optional)</em></label>
           <div className="suggest-chips">
@@ -174,6 +222,9 @@ export default function DraftCard({ record: r, channels = [], onReplace, onLeave
         </div>
       </div>
       <div className="draft-foot">
+        {skipped.length ? (
+          <p className="hint">{`Won’t be posted: ${skipped.map(([p, why]) => `${PLATFORMS[p]?.label || p} (${why})`).join("; ")}`}</p>
+        ) : null}
         <div className="form-error" role="alert" hidden={!error}>{error}</div>
         <div className="draft-when">
           <p className="section-title">When?</p>

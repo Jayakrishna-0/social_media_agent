@@ -11,23 +11,46 @@ import { useConfirm } from "./Dialog.jsx";
 import { PLATFORMS, PlatformBadge } from "./Logos.jsx";
 import { useToast } from "./Toast.jsx";
 
+// [emoji shown on the chip, text added to the ideas box]
 const IDEAS = [
-  "Shorter and punchier", "More playful", "Add urgency", "Focus on the benefits", "A different opening line", "More professional",
+  ["✂️", "Shorter and punchier"], ["🎉", "More playful"], ["⏰", "Add urgency"], ["💡", "Focus on the benefits"],
+  ["✍️", "A different opening line"], ["💼", "More professional"],
 ];
 
 const frameRatio = (text) => { const [a, b] = String(text).split("/").map(Number); return a / b; };
 const channelName = (platform) => PLATFORMS[platform].label.replace(" (Twitter)", "");
 
 /** One platform's post as it will look: the picture/video in that platform's format, and the text. */
-function PreviewSlide({ platform, frame, media, placeholder, text, textNode, note, textFirst = false }) {
+function PreviewSlide({ platform, frame, media, placeholder, text, textNode, note, textFirst = false, pair = null, stacked = false, column = false }) {
   const style = { aspectRatio: frame, "--pv-ratio": String(frameRatio(frame)) };  // the frame never grows taller than the panel allows
   const head = <div className="pv-head" key="head"><PlatformBadge platform={platform} /><strong>{channelName(platform)}</strong></div>;
   const body = textNode || <div className="pv-text" key="body">{text || ""}</div>;
-  const mediaBox = <div className="pv-media" style={style} key="media">{media || <span className="pv-placeholder">{placeholder || "No image"}</span>}</div>;
+  // Post + Video: the post's picture and the video side by side.
+  // Plain: two frames of the same size (the video's shape).
+  // Stacked (Create, Posts): the post in its own shape (as in a post-only preview) and the video in its shape,
+  // both the same height: each column's width is in proportion to its frame's width/height.
+  // Column (Create): the same sizes, but the post above the video.
+  stacked = stacked || column;
+  const postFrame = stacked && pair?.postFrame ? pair.postFrame : pair?.frame;
+  const postRatio = pair ? frameRatio(postFrame) : 1, videoRatio = pair ? frameRatio(pair.frame) : 1;
+  const itemStyle = (ratio) => !stacked ? undefined
+    : column ? { width: `min(100%, calc(${ratio} * var(--pair-h)))` } : { flex: `${ratio} 1 0` };
+  const mediaBox = pair ? (
+    <div className={`pv-pair${stacked ? " pv-pair-stacked" : ""}${column ? " pv-pair-column" : ""}`} key="media"
+      style={{ "--pv-ratio": String(videoRatio), "--pv-post": String(postRatio), "--pv-video": String(videoRatio) }}>
+      <figure className="pv-pair-item" style={itemStyle(postRatio)}><figcaption>Post</figcaption>
+        <div className="pv-pair-frame" style={{ aspectRatio: postFrame }}>{pair.post}</div></figure>
+      <figure className="pv-pair-item" style={itemStyle(videoRatio)}><figcaption>Video</figcaption>
+        <div className="pv-pair-frame pv-pair-video" style={{ aspectRatio: pair.frame }}>{pair.video}</div></figure>
+    </div>
+  ) : <div className="pv-media" style={style} key="media">{media || <span className="pv-placeholder">{placeholder || "No image"}</span>}</div>;
   const extra = note ? <p className="pv-note" key="note">{note}</p> : null;
-  // each network puts the picture and the words in its own order
-  const parts = !textFirst && (platform === "instagram" || platform === "whatsapp") ? [head, mediaBox, body, extra] : [head, body, mediaBox, extra];
-  return <div className={`pv-card pv-${platform}`}>{parts}</div>;
+  // Post + Video on Create reads top to bottom: post, video, then the text box.
+  // Otherwise each network puts the picture and the words in its own order.
+  const stack = Boolean(pair && stacked);
+  const mediaFirst = stack || (!textFirst && (platform === "instagram" || platform === "whatsapp"));
+  const parts = mediaFirst ? [head, mediaBox, body, extra] : [head, body, mediaBox, extra];
+  return <div className={`pv-card pv-${platform}${stack ? " pv-card-pair" : ""}`}>{parts}</div>;
 }
 
 /** Tabs + previous/next + dots around one visible slide. */
@@ -82,7 +105,7 @@ function PreviewShell({ platforms, active, onSelect, children }) {
           ))}
         </div>
       ) : null}
-      <div className="pv-stage" ref={stage} {...swipe}>
+      <div className={`pv-stage${many ? "" : " pv-single"}`} ref={stage} {...swipe}>
         {many ? <button type="button" className="pv-nav" aria-label="Previous channel" disabled={!canGo(-1)} onClick={() => go(-1)}>‹</button> : null}
         <div key={active} className={`pv-slide${from ? ` pv-in-${from}` : ""}`} role="tabpanel">{children(active)}</div>
         {many ? <button type="button" className="pv-nav" aria-label="Next channel" disabled={!canGo(1)} onClick={() => go(1)}>›</button> : null}
@@ -180,8 +203,14 @@ function InlineText({ platform, text, disabled, onSave }) {
       <textarea ref={box} className="pv-text pv-inline" rows={6} maxLength={6000} aria-label={`${PLATFORMS[platform].label} post text`}
         disabled={disabled} value={value} onChange={(e) => setValue(e.target.value)}
         onFocus={() => { atFocus.current = value; }}
-        onBlur={() => { if (value !== atFocus.current) onSave(value); }} />
-      <small className="pv-inline-hint">✎ You can edit this text directly. Click it, make your changes and click outside to save.</small>
+        onBlur={() => { if (value !== atFocus.current) onSave(value); }}
+        title="Click to edit. Your changes are saved when you click outside the box." />
+      {/* pencil in the box's top-right corner: shows the text can be edited (clicks pass through to the box) */}
+      <span className="pv-inline-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M4 20h4L19 9a2.1 2.1 0 0 0-4-4L4 16v4z" /><path d="M13.5 6.5l4 4" />
+        </svg>
+      </span>
     </div>
   );
 }
@@ -190,7 +219,7 @@ function InlineText({ platform, text, disabled, onSave }) {
  * The review card for a post that waits for approval.
  * `editable` adds the actions, the ideas box, the creative panel and the version history.
  */
-export function PlatformPreview({ record, editable = false, onRecord = null }) {
+export function PlatformPreview({ record, editable = false, onRecord = null, stacked = false, column = false }) {
   useImageFormats();  // re-render once the formats and models arrive
   const toast = useToast();
   const confirm = useConfirm();
@@ -439,7 +468,8 @@ export function PlatformPreview({ record, editable = false, onRecord = null }) {
     const groups = platform === "whatsapp" ? (payload.group_ids || []).length : null;
     const notes = [];
     if (groups !== null) notes.push(`Goes to ${groups} WhatsApp group${groups === 1 ? "" : "s"}.`);
-    if (payload.video_path && payload.image_path) notes.push("The image goes out as its own post after the video.");
+    const both = payload.video_path && payload.image_path && !["video_only", "image_only"].includes(current.preferences?.media_mix);
+    if (both) notes.push("Goes out as two posts: the post with its image, then the video.");
     const format = formatOf(platform, formats);
     let frame = `${format.width} / ${format.height}`;
     let media = null;
@@ -451,8 +481,16 @@ export function PlatformPreview({ record, editable = false, onRecord = null }) {
     } else if (payload.image_path) {
       media = <MediaImage className="pv-img" path={payload.image_path} alt={payload.image_alt_text || "Post image"} />;
     }
+    const pair = both ? {
+      frame,
+      postFrame: `${format.width} / ${format.height}`,
+      post: slides.length > 1
+        ? <MediaImage className="pv-img" path={slides[slideIndex]} alt={`Carousel slide ${slideIndex + 1} of ${slides.length}`} />
+        : <MediaImage className="pv-img" path={payload.image_path} alt={payload.image_alt_text || "Post image"} />,
+      video: media,
+    } : null;
     return (
-      <PreviewSlide platform={platform} frame={frame} media={media} text={payload.text}
+      <PreviewSlide platform={platform} frame={frame} media={media} pair={pair} stacked={stacked} column={column} text={payload.text}
         textNode={editable ? <InlineText key="body" platform={platform} text={payload.text} disabled={lock} onSave={(v) => saveText(platform, v)} /> : null}
         note={notes.join(" ")} placeholder={current.image_status === "FAILED" ? "The image could not be made" : "No image"} />
     );
@@ -468,14 +506,9 @@ export function PlatformPreview({ record, editable = false, onRecord = null }) {
       {imageWarnings.map((w) => <div key={w} className="banner banner-warn"><div><span>{w}</span></div></div>)}
       {editable ? stepBar() : null}
       {editable ? (
-        <div className="pv-steps" role="group" aria-label="Create the image">
-          {button("creativeToggle", panel === "creative" ? "Close image creative" : "Image creative", () => { setPanel(panel === "creative" ? null : "creative"); setError(""); }, panel === "creative" ? "btn-ghost" : "btn-primary")}
-        </div>
-      ) : null}
-      {editable ? (
         <div className="pv-actions" role="group" aria-label="Change this post">
-          {button("image", "Regenerate image", () => run("image", () => send("regenerate-image", { suggestion: idea(), ...choice() }), "New image ready"), "btn-ghost", "Designing…")}
-          {button("text", "Regenerate content", () => run("text", () => send("regenerate-content", { suggestion: idea() }), "New content ready"), "btn-ghost", "Writing…")}
+          {button("image", "Regenerate image", () => run("image", () => send("regenerate-image", { suggestion: idea(), ...choice() }), "New image ready"), "pv-act pv-act-image", "Designing…")}
+          {button("text", "Regenerate content", () => run("text", () => send("regenerate-content", { suggestion: idea() }), "New content ready"), "pv-act pv-act-text", "Writing…")}
         </div>
       ) : null}
       {editable ? (
@@ -488,11 +521,11 @@ export function PlatformPreview({ record, editable = false, onRecord = null }) {
       ) : null}
       {editable ? (
         <div className="pv-chips">
-          {IDEAS.map((text) => (
+          {IDEAS.map(([emoji, text]) => (
             <button key={text} type="button" className="pv-chip" disabled={lock} onClick={() => {
               setIdeas(ideas.trim() ? `${ideas.trim()}. ${text}` : text);
               ideasBox.current?.focus();
-            }}>{text}</button>
+            }}><span aria-hidden="true">{emoji}</span> {text}</button>
           ))}
         </div>
       ) : null}
@@ -519,14 +552,19 @@ export function DraftPreview({ platforms, formats, text, upload, imageKind, vide
     const format = formatOf(platform, formats);
     let frame = `${format.width} / ${format.height}`;
     let media = null;
+    let pair = null;
+    const picture = upload ? <img className="pv-img" alt="Your image" src={upload} /> : null;
     if (videoAspect) {
       frame = VIDEO_ASPECT_FOR[videoAspect];
       media = <span className="pv-placeholder">Your video is made after the text</span>;
+      if (imageKind !== "none") {
+        pair = { frame, postFrame: `${format.width} / ${format.height}`, video: media, post: picture || <span className="pv-placeholder">Your {imageKind} is made for this channel</span> };
+      }
     } else if (upload) {
-      media = <img className="pv-img" alt="Your image" src={upload} />;
+      media = picture;
     }
     return (
-      <PreviewSlide platform={platform} frame={frame} media={media} text={text || "The post text shows here once it is written."}
+      <PreviewSlide platform={platform} frame={frame} media={media} pair={pair} stacked text={text || "The post text shows here once it is written."}
         placeholder={imageKind === "none" ? "Text only" : `Your ${imageKind} is made for this channel`}
         note={link ? `Link in the post: ${link}` : ""} />
     );
