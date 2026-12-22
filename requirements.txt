@@ -1,32 +1,3 @@
-agno
-composio
-apscheduler<4
-fastapi
-uvicorn
-python-multipart
-pydantic
-pydantic-settings
-openai
-tavily-python
-httpx
-pillow
-filelock
-
-# PostgreSQL storage (DATABASE_URL)
-psycopg[binary]>=3.2
-# Meaning-based similarity and search with DATABASE_URL (EmbeddingGemma; installs PyTorch).
-# Optional: without it the app uses word matching only.
-sentence-transformers>=5.0
-
-# Optional: local LLMs via Ollama (LLM_PROVIDER=ollama)
-# ollama
-
-# Video: Claude Code writes the film (also needs the `claude` CLI, Node and ffmpeg on PATH)
-claude-agent-sdk
-edge-tts>=7.0  # free fallback voice for videos when Gemini is unavailable
-
-
-
 certifi
 charset-normalizer
 cmake
@@ -140,3 +111,32 @@ umf
 urllib3
 xformers
 zipp
+agno
+composio
+apscheduler<4
+fastapi
+uvicorn
+python-multipart
+pydantic
+pydantic-settings
+openai
+tavily-python
+httpx
+pillow
+filelock
+
+# PostgreSQL storage (DATABASE_URL)
+psycopg[binary]>=3.2
+# Meaning-based similarity and search with DATABASE_URL (EmbeddingGemma; installs PyTorch).
+# Optional: without it the app uses word matching only.
+sentence-transformers>=5.0
+
+# Optional: local LLMs via Ollama (LLM_PROVIDER=ollama)
+# ollama
+
+# Video: Claude Code writes the film (also needs the `claude` CLI, Node and ffmpeg on PATH)
+claude-agent-sdk
+edge-tts>=7.0  # free fallback voice for videos when Gemini is unavailable
+
+
+
