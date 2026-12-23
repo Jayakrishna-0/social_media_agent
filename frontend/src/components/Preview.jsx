@@ -7,6 +7,7 @@ import {
   PREVIEW_ORDER, VIDEO_ASPECT_FOR, formatOf, modelKey, modelLabel, modelPick, useImageFormats,
 } from "../lib/imageFormats.js";
 import { MediaImage } from "./Badges.jsx";
+import { hasImage, hasVideo, videoRequest } from "../lib/video.js";
 import { useConfirm } from "./Dialog.jsx";
 import { PLATFORMS, PlatformBadge } from "./Logos.jsx";
 import { useToast } from "./Toast.jsx";
@@ -131,8 +132,23 @@ function PreviewVideo({ path }) {
     mediaUrl(path).then((url) => { if (!alive) return; if (url) setSrc(url); else setFailed(true); });
     return () => { alive = false; };
   }, [path]);
+  const ref = useRef(null);
+  const [started, setStarted] = useState(false);
+  // Thumbnail: a frame from about a second in (the first frame is often blank), with a play button over it
+  const thumb = () => { const v = ref.current; if (v && Number.isFinite(v.duration)) v.currentTime = Math.min(1, v.duration / 4); };
   if (failed) return <p className="muted">Video could not be loaded.</p>;
-  return <video className="pv-video" controls playsInline preload="metadata" src={src || undefined} />;
+  return (
+    <div className={`pv-video-wrap${started ? " playing" : ""}`}>
+      <video ref={ref} className="pv-video" controls={started} playsInline preload="auto" src={src || undefined}
+        onLoadedMetadata={thumb} onPlay={() => setStarted(true)} onEnded={() => { setStarted(false); thumb(); }} />
+      {!started ? (
+        <button type="button" className="pv-play" aria-label="Play video" disabled={!src} onClick={() => ref.current?.play()}>
+          {src ? <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.14v13.72a1 1 0 0 0 1.5.86l11-6.86a1 1 0 0 0 0-1.72l-11-6.86A1 1 0 0 0 8 5.14z" fill="currentColor" /></svg>
+            : <span className="spinner" aria-hidden="true" />}
+        </button>
+      ) : null}
+    </div>
+  );
 }
 
 /** "Caption" and "#tags" of what a platform posts (the server writes the tags after a blank line). */
@@ -238,6 +254,8 @@ export function PlatformPreview({ record, editable = false, onRecord = null, sta
   const fileInput = useRef(null);
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  // a newer copy from the parent (e.g. a finished video) replaces what is shown
+  useEffect(() => { currentRef.current = record; setCurrent(record); }, [record]);
 
   const url = (path) => `/api/posts/${encodeURIComponent(current.execution_id)}/${path}`;
   const savedKey = modelKey(current.preferences?.image_provider, current.preferences?.image_model);
@@ -507,8 +525,14 @@ export function PlatformPreview({ record, editable = false, onRecord = null, sta
       {editable ? stepBar() : null}
       {editable ? (
         <div className="pv-actions" role="group" aria-label="Change this post">
-          {button("image", "Regenerate image", () => run("image", () => send("regenerate-image", { suggestion: idea(), ...choice() }), "New image ready"), "pv-act pv-act-image", "Designing…")}
+          {/* Post: image + content. Video: content + video. Post + video: all three. */}
+          {hasImage(current) ? button("image", "Regenerate image", () => run("image", () => send("regenerate-image", { suggestion: idea(), ...choice() }), "New image ready"), "pv-act pv-act-image", "Designing…") : null}
           {button("text", "Regenerate content", () => run("text", () => send("regenerate-content", { suggestion: idea() }), "New content ready"), "pv-act pv-act-text", "Writing…")}
+          {hasVideo(current) ? (current.video_status === "RUNNING"
+            ? <button type="button" className="btn pv-act pv-act-video btn-sm" disabled><Spin label="Making video…" /></button>
+            : button("video", "Regenerate video", () => run("video",
+              () => send("video", videoRequest(current)).then(() => ({ ...currentRef.current, video_status: "RUNNING" })),
+              "Making a new video: 3 to 6 minutes"), "pv-act pv-act-video", "Starting…")) : null}
         </div>
       ) : null}
       {editable ? (
@@ -578,7 +602,9 @@ export function DraftPreview({ platforms, formats, text, upload, imageKind, vide
 
 /* ---------------------------------------------------------- a feed draft */
 /** One feed draft as it will post: each channel with a draft in its own format, with that channel's picture or video and live text. */
-export function ChannelPreview({ record, platforms, texts, rejected = {}, fallback = null, active, onActive }) {
+export function ChannelPreview({ record, platforms, texts, rejected = {}, fallback = null, active, onActive, show = "image_video" }) {
+  // show: which part of the draft to preview ("image", "video", "image_video" = everything, "text")
+  const showImage = show === "image" || show === "image_video", showVideo = show === "video" || show === "image_video";
   useImageFormats();
   if (!platforms.length) return null;
   const shown = platforms.includes(active) ? active : platforms[0];
@@ -592,22 +618,27 @@ export function ChannelPreview({ record, platforms, texts, rejected = {}, fallba
     // a channel this draft was not made for previews the draft's own text and picture
     const own = Boolean(payload.text);
     const base = payloads[fallback] || {};
-    const video = payload.video_path || record.video_path || (!own && base.video_path);
-    const image = payload.image_path || record.image_path || (!own && base.image_path);
+    const video = showVideo && (payload.video_path || record.video_path || (!own && base.video_path));
+    const image = showImage && (payload.image_path || record.image_path || (!own && base.image_path));
+    const picture = image ? <MediaImage className="pv-img" path={image} alt={payload.image_alt_text || "Post image"} /> : null;
     if (video) {
       frame = VIDEO_ASPECT_FOR[record.preferences?.video_aspect] || "16 / 9";
       media = <PreviewVideo path={video} />;
-    } else if (image) {
-      media = <MediaImage className="pv-img" path={image} alt={payload.image_alt_text || "Post image"} />;
+    } else if (picture) {
+      media = picture;
     }
+    // Image + video: the post (in its own shape) and the video side by side, as on Create
+    const both = Boolean(video && picture) && !["video_only", "image_only"].includes(record.preferences?.media_mix);
+    const pair = both ? { frame, postFrame: `${format.width} / ${format.height}`, post: picture, video: media } : null;
     const notes = [];
     if (platform === "whatsapp") {
       const n = (payload.group_ids || []).length;
       if (n) notes.push(`Goes to ${n} WhatsApp group${n === 1 ? "" : "s"}.`);
     }
+    if (both) notes.push("Goes out as two posts: the post with its image, then the video.");
     if (!own) notes.push(rejected[platform] ? `Not made for this channel: ${rejected[platform]}.` : "Preview only: press Make posts to create it for this channel.");
     return (
-      <PreviewSlide platform={platform} frame={frame} media={media} textFirst
+      <PreviewSlide platform={platform} frame={frame} media={media} pair={pair} stacked={both} textFirst
         text={texts?.[fallback] ?? base.text ?? payload.text ?? ""}
         placeholder="Text-only post" note={notes.join(" ")} />
     );

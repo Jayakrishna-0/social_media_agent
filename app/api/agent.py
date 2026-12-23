@@ -13,7 +13,7 @@ from app.auth.context import UserContext
 from app.dependencies import HTTP_422, AppContainer, get_container, get_current_user, rate_limit
 from app.scheduler.schedule_manager import ScheduleValidationError
 from app.schemas.schedule_schema import Frequency, ScheduleConfigInput
-from app.schemas.brand_schema import DraftTextEdit, GenerateRequest, RegenerateRequest, ScheduleDraftRequest
+from app.schemas.brand_schema import DraftTextEdit, GenerateRequest, PostNowRequest, RegenerateRequest, ScheduleDraftRequest
 from app.schemas.input_schema import Platform
 from app.schemas.post_schema import ExecutionRecord
 from app.scheduler.posting_agent import AgentError, PostingAgent
@@ -121,7 +121,7 @@ async def schedule(execution_id: str, body: ScheduleDraftRequest, container: App
             if body.when is None:
                 raise AgentError("Pick a time in the future, or use Post now")
             when = body.when if body.when.tzinfo else body.when.replace(tzinfo=ZoneInfo(container.settings.default_timezone))
-            return await agent.schedule(execution_id, when)
+            return await agent.schedule(execution_id, when, media=body.media)
 
         config = ScheduleConfigInput(frequency=Frequency(body.repeat), start_date=body.when, end_date=body.end)
         try:
@@ -130,16 +130,16 @@ async def schedule(execution_id: str, body: ScheduleDraftRequest, container: App
             raise HTTPException(HTTP_422, str(exc).replace("start_date", "Start").replace("end_date", "End")) from exc
         repeat = container.schedules.pending(config, window)
         if container.schedules.starts_now(window[0]):
-            return await agent.post_now(execution_id, repeat=repeat)
-        return await agent.schedule(execution_id, window[0], repeat=repeat)
+            return await agent.post_now(execution_id, repeat=repeat, media=body.media)
+        return await agent.schedule(execution_id, window[0], repeat=repeat, media=body.media)
     except (AgentError, ApprovalError) as exc:
         raise _conflict(exc) from exc
 
 
 @router.post("/feed/{execution_id}/post-now", response_model=ExecutionRecord)
-async def post_now(execution_id: str, container: AppContainer = Depends(get_container)):
+async def post_now(execution_id: str, body: Optional[PostNowRequest] = None, container: AppContainer = Depends(get_container)):
     try:
-        return await _agent(container).post_now(execution_id)
+        return await _agent(container).post_now(execution_id, media=body.media if body else None)
     except (AgentError, ApprovalError) as exc:
         raise _conflict(exc) from exc
 

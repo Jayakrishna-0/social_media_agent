@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { api } from "../api.js";
+import { api, store } from "../api.js";
 import { useToast } from "../components/Toast.jsx";
 import AuthSide, { LogoMark } from "./AuthSide.jsx";
 import OtpInput from "./OtpInput.jsx";
@@ -38,6 +38,17 @@ function Steps({ at, labels }) {
   );
 }
 
+/* The Sign in and Sign up boxes always start empty: no email or password is filled in after a logout. */
+const LAST_EMAIL = "sps_last_email";  // kept by an earlier version: removed
+
+/* Emails used to sign in or sign up on this browser (never passwords), offered under the email box. Newest first. */
+const SAVED_EMAILS = "sps_saved_emails";
+const readEmails = () => {
+  try { const list = JSON.parse(localStorage.getItem(SAVED_EMAILS) || "[]"); return Array.isArray(list) ? list.filter((e) => typeof e === "string") : []; }
+  catch { return []; }
+};
+const writeEmails = (list) => { try { localStorage.setItem(SAVED_EMAILS, JSON.stringify(list.slice(0, 5))); } catch { /* storage off */ } };
+
 /* The log in / sign up / verify / reset page, shown while nobody is logged in. */
 export default function AuthPage({ onAuthed, onAdminKey }) {
   const toast = useToast();
@@ -46,7 +57,11 @@ export default function AuthPage({ onAuthed, onAdminKey }) {
 
   // log in / sign up
   const [email, setEmail] = useState("");
+  useEffect(() => { store.clear(LAST_EMAIL); }, []);
   const [password, setPassword] = useState("");
+  const [savedEmails, setSavedEmails] = useState(readEmails);
+  const [suggestOpen, setSuggestOpen] = useState(false);  // the mouse is over the email box or its list
+  const [suggestAt, setSuggestAt] = useState(-1);  // the highlighted suggestion (arrow keys)
   const [showPass, setShowPass] = useState(false);
   const [loginError, setLoginError] = useState("");
   const [badPassword, setBadPassword] = useState(false);
@@ -77,6 +92,7 @@ export default function AuthPage({ onAuthed, onAdminKey }) {
   const card = useRef(null);
   const main = useRef(null);
   const emailRef = useRef(null);
+  const passwordRef = useRef(null);
 
   // The page never scrolls: when the card is taller than the window it is scaled down to fit.
   const fit = () => {
@@ -107,7 +123,47 @@ export default function AuthPage({ onAuthed, onAdminKey }) {
     setTimeout(() => ring.remove(), 650);
   };
 
-  const switchMode = (next) => { setMode(next); setLoginError(""); setBadPassword(false); };
+  // Sign in and Sign up each keep their own email and password: what is typed on one tab never shows on the other
+  const tabValues = useRef({ login: { email: "", password: "" }, signup: { email: "", password: "" } });
+  const switchMode = (next) => {
+    if (mode === "login" || mode === "signup") tabValues.current[mode] = { email, password };
+    if ((next === "login" || next === "signup") && next !== mode) {
+      setEmail(tabValues.current[next].email);
+      setPassword(tabValues.current[next].password);
+      setShowPass(false);
+    }
+    setMode(next); setLoginError(""); setBadPassword(false);
+  };
+
+  const keepEmail = (addr) => {
+    const clean = addr.trim().toLowerCase();
+    if (!clean.includes("@")) return;
+    const next = [clean, ...readEmails().filter((e) => e !== clean)];
+    writeEmails(next);
+    setSavedEmails(next.slice(0, 5));
+  };
+  const forgetEmail = (addr) => {
+    const next = readEmails().filter((e) => e !== addr);
+    writeEmails(next);
+    setSavedEmails(next);
+  };
+  // what is typed so far picks the matching emails (all of them while the box is empty)
+  const typed = email.trim().toLowerCase();
+  const suggestions = savedEmails.filter((e) => e !== typed && (!typed || e.includes(typed)));
+  const suggesting = suggestOpen && suggestions.length > 0;
+  const pickEmail = (addr) => {
+    setEmail(addr);
+    setSuggestOpen(false);
+    setSuggestAt(-1);
+    passwordRef.current?.focus();
+  };
+  const onEmailKey = (e) => {
+    if (!suggesting) return;
+    if (e.key === "ArrowDown") { e.preventDefault(); setSuggestAt((i) => (i + 1) % suggestions.length); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); setSuggestAt((i) => (i <= 0 ? suggestions.length - 1 : i - 1)); }
+    else if (e.key === "Enter" && suggestAt >= 0) { e.preventDefault(); pickEmail(suggestions[suggestAt]); }
+    else if (e.key === "Escape") { setSuggestOpen(false); setSuggestAt(-1); }
+  };
 
   const showVerify = (addr, message) => {
     setVerifyEmail(addr);
@@ -127,11 +183,13 @@ export default function AuthPage({ onAuthed, onAdminKey }) {
     setBusy(true);
     try {
       const result = await api(signup ? "/api/auth/signup" : "/api/auth/login", { method: "POST", json: { email: email.trim(), password } });
+      keepEmail(email);
       setPassword("");
       if (result?.verification_required) { showVerify(result.email, result.detail); return; }
       await onAuthed(signup ? "Account created" : "Logged in");
     } catch (err) {
       if (err.body?.verification_required) { // right password, email not verified yet
+        keepEmail(email);
         setPassword("");
         showVerify(err.body.email, err.message);
         return;
@@ -182,6 +240,7 @@ export default function AuthPage({ onAuthed, onAdminKey }) {
     setResetEmail("");
     setResetInput(email.trim());
     setResetError("");
+    if (mode === "login" || mode === "signup") tabValues.current[mode] = { email, password };  // back on Sign in, it is still there
     setMode("reset");
   };
 
@@ -281,9 +340,26 @@ export default function AuthPage({ onAuthed, onAdminKey }) {
                 </div>
               )}
               <div className="form-error login-banner" id="login-error" role="alert" hidden={!loginError}>{loginError}</div>
-              <label className="field"><span>Email</span>
-                <input type="email" id="login-email" ref={emailRef} autoComplete="username" required maxLength={254} placeholder="you@company.com"
-                  value={email} onChange={(e) => setEmail(e.target.value)} />
+              <label className="field" onMouseLeave={() => { setSuggestOpen(false); setSuggestAt(-1); }}><span>Email</span>
+                <input key={`email-${mode}`} type="email" id="login-email" ref={emailRef} name={signup ? "signup-email" : "signin-email"} autoComplete="off" required maxLength={254} placeholder="Enter your email"
+                  role="combobox" aria-autocomplete="list" aria-expanded={suggesting} aria-controls="email-suggest"
+                  aria-activedescendant={suggesting && suggestAt >= 0 ? `email-suggest-${suggestAt}` : undefined}
+                  value={email} onChange={(e) => { setEmail(e.target.value); setSuggestAt(-1); }} onKeyDown={onEmailKey}
+                  onMouseEnter={() => setSuggestOpen(true)} />
+                {suggesting ? (
+                  <ul className="email-suggest" id="email-suggest" role="listbox" aria-label="Emails used on this browser"
+                    onMouseDown={(e) => e.preventDefault() /* keep the focus in the email box */}>
+                    {suggestions.map((addr, i) => (
+                      <li key={addr} id={`email-suggest-${i}`} role="option" aria-selected={i === suggestAt}
+                        className={i === suggestAt ? "on" : undefined} onClick={(e) => { e.preventDefault(); /* not the label's "focus the email box" */ pickEmail(addr); }}>
+                        <span className="email-suggest-icon" aria-hidden="true">{addr[0].toUpperCase()}</span>
+                        <span className="email-suggest-text">{addr}</span>
+                        <button type="button" className="email-suggest-remove" aria-label={`Forget ${addr}`} title="Remove from this list"
+                          onClick={(e) => { e.stopPropagation(); forgetEmail(addr); }}>×</button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
                 <small id="login-email-hint">{signup ? "We'll send your 6-digit confirmation code here." : "Use your work or team workspace email."}</small>
               </label>
               <div className="field">
@@ -291,7 +367,7 @@ export default function AuthPage({ onAuthed, onAdminKey }) {
                   <label htmlFor="login-password">Password</label>
                   {!signup && <button className="link-btn link-sm" type="button" id="login-forgot" onClick={openReset}>Forgot password?</button>}
                 </div>
-                <input type={showPass ? "text" : "password"} id="login-password" autoComplete={signup ? "new-password" : "current-password"} required minLength={8} maxLength={256}
+                <input key={`password-${mode}`} type={showPass ? "text" : "password"} id="login-password" ref={passwordRef} name={signup ? "signup-password" : "signin-password"} autoComplete="new-password" required minLength={8} maxLength={256}
                   placeholder={signup ? "At least 8 characters" : "Enter your password"} aria-invalid={badPassword || undefined}
                   value={password} onChange={(e) => { setPassword(e.target.value); setBadPassword(false); }} />
                 {signup && <small id="login-password-hint">Use 8 or more characters with a mix of letters and numbers.</small>}
@@ -321,7 +397,7 @@ export default function AuthPage({ onAuthed, onAdminKey }) {
               {!resetStep2 && (
                 <div id="reset-step-email">
                   <label className="field"><span>Email</span>
-                    <input type="email" id="reset-email" autoFocus autoComplete="username" maxLength={254} placeholder="you@company.com" aria-describedby="reset-email-hint"
+                    <input type="email" id="reset-email" autoFocus autoComplete="username" maxLength={254} placeholder="Enter your email" aria-describedby="reset-email-hint"
                       value={resetInput} onChange={(e) => setResetInput(e.target.value)} />
                     <small className="field-hint" id="reset-email-hint">We'll send a 6-digit verification code if an account exists.</small>
                   </label>

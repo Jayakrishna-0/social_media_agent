@@ -85,6 +85,15 @@ class ScheduleDraftRequest(BaseModel):
     when: Optional[datetime] = None
     repeat: Optional[Literal["hourly", "every_6_hours", "every_12_hours", "daily"]] = None
     end: Optional[datetime] = None
+    # the Feed's "Make" choice when it was scheduled: only that part of the draft goes out (None = all of it)
+    media: Optional[Literal["image", "video", "image_video", "text"]] = None
+
+
+class PostNowRequest(BaseModel):
+    """Feed "Post now": ``media`` as in ``ScheduleDraftRequest``."""
+    model_config = ConfigDict(extra="forbid")
+
+    media: Optional[Literal["image", "video", "image_video", "text"]] = None
 
 
 class BrandFields(BaseModel):

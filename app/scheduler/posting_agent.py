@@ -43,6 +43,34 @@ class AgentError(ValueError):
     pass
 
 
+def keep_media(r: ExecutionRecord, media: Optional[str]) -> None:
+    """Send only the part of a draft the Feed's "Make" choice shows: "image" (the post with its picture), "video",
+    "text", or "image_video" / None (everything that was made). Repeats of a schedule make the same kind of post.
+    The picture and video files stay on the post; only what is published changes."""
+    p = r.pending_payloads
+    if not media or media == "image_video" or p is None:
+        return
+    keep_image, keep_video = media == "image", media == "video"
+    channels = [getattr(p, name) for name in ("linkedin", "whatsapp", "instagram", "twitter") if getattr(p, name, None)]
+    if keep_image and not any(c.image_path for c in channels):
+        raise AgentError("This draft has no picture to post. Choose Video or Text only above.")
+    if keep_video and not any(c.video_path for c in channels):
+        raise AgentError("This draft has no video to post. Choose Post or Text only above.")
+    if media == "text" and p.instagram and Platform.INSTAGRAM.value not in p.rejected:
+        raise AgentError("Instagram needs a picture or a video. Choose Post or Video above, or untick Instagram.")
+    for c in channels:
+        if not keep_image:
+            c.image_path = None
+        if not keep_video:
+            c.video_path = None
+    p.media_mix = "both"  # one kind of media is left, so nothing is split
+    r.preferences = r.preferences.model_copy(update={
+        "image_mode": r.preferences.image_mode if keep_image else ImageMode.NONE,
+        "video_mode": "generate" if keep_video else "none",
+        "media_mix": "both",
+    })
+
+
 def media_preferences(media: str, audience: Optional[str], video_seconds: int = 5, video_style: Optional[str] = None,
                       video_voice: Optional[str] = None, video_sfx: bool = False) -> ContentPreferences:
     """What to make for each draft: image, video (length, style, voice-over, sound effects), both, or text only."""
@@ -153,7 +181,8 @@ class PostingAgent:
             raise AgentError("This post is not from the Feed")
         return record
 
-    async def schedule(self, execution_id: str, when: datetime, repeat: Optional[dict] = None) -> ExecutionRecord:
+    async def schedule(self, execution_id: str, when: datetime, repeat: Optional[dict] = None,
+                       media: Optional[str] = None) -> ExecutionRecord:
         """Approve the draft and publish it automatically at ``when``.
 
         ``repeat`` (from ``ScheduleManager.pending``) makes this draft the first post of a repeating
@@ -168,13 +197,14 @@ class PostingAgent:
             if r.status != ExecutionStatus.AWAITING_APPROVAL:
                 raise AgentError("This post is not ready yet" if r.status in (ExecutionStatus.PENDING, ExecutionStatus.RUNNING)
                                  else f"This post is {r.status.value.lower().replace('_', ' ')}")
+            keep_media(r, media)
             r.feed_state = FeedState.KEPT
             r.planned_for = when
             r.pending_schedule = repeat
 
         return await self.history.update(execution_id, apply)
 
-    async def post_now(self, execution_id: str, repeat: Optional[dict] = None) -> ExecutionRecord:
+    async def post_now(self, execution_id: str, repeat: Optional[dict] = None, media: Optional[str] = None) -> ExecutionRecord:
         """Publish the draft now. ``repeat`` starts a repeating schedule after it (see ``schedule``);
         without it, a repeat chosen earlier (e.g. a queued post sent out early) is kept."""
         await self._agent_post(execution_id)
@@ -182,6 +212,7 @@ class PostingAgent:
         def apply(r: ExecutionRecord) -> None:
             if r.status != ExecutionStatus.AWAITING_APPROVAL:
                 raise AgentError(f"This post is {r.status.value.lower().replace('_', ' ')}")
+            keep_media(r, media)
             r.feed_state = FeedState.KEPT
             if repeat is not None:
                 r.pending_schedule = repeat
