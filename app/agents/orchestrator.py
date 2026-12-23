@@ -687,8 +687,8 @@ class OrchestratorAgent(SocialAgent):
         voice = voice or self.settings.video_voice
         sfx = self.settings.video_sfx if sfx is None else sfx
         style = style or self.settings.video_style
-        if style == "micro_loop":  # F2: one square screen that loops; narration would break the loop
-            aspect, max_seconds, voice = "1x1", min(max_seconds, 12), "none"
+        if style == "micro_loop":  # F2: one landscape screen that loops; narration would break the loop
+            aspect, max_seconds, voice = "16x9", min(max_seconds, 12), "none"
         return VideoInput(
             execution_id=record.execution_id,
             original_topic=record.original_topic or "",

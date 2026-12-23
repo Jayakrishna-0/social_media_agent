@@ -5,7 +5,7 @@ import { WebsiteBlockedDialog } from "../components/WebsiteBlockedDialog.jsx";
 import { PLATFORMS, PlatformBadge } from "../components/Logos.jsx";
 import { DraftPreview } from "../components/Preview.jsx";
 import { ResultPanel, Approval } from "../components/Result.jsx";
-import { PREVIEW_ORDER, VIDEO_ASPECT_FOR, formatOf, useImageFormats } from "../lib/imageFormats.js";
+import { PREVIEW_ORDER, useImageFormats } from "../lib/imageFormats.js";
 import { FREQUENCY, RUNNING, fmtDate, sleep } from "../lib/format.js";
 import { Progress, followExecution } from "./create/Progress.jsx";
 
@@ -45,7 +45,7 @@ const VIDEO_STYLES = [
   ["social", "Social clip: Claude picks the format"],
   ["capability_drop", "Capability drop (~24 s, “X can now…”)"],
   ["use_case", "Use-case story (~25 s)"],
-  ["micro_loop", "Micro-loop (8 s, square, loops, no voice)"],
+  ["micro_loop", "Micro-loop (8 s, loops, no voice)"],
   ["launch", "Launch film (headline scenes)"],
 ];
 const VIDEO_VOICES = [
@@ -65,7 +65,7 @@ const MEDIA_MIX = [
   ["alternate", "Take turns", "Schedules: one run posts the video, the next the image (only that one is made)"],
 ];
 const RECURRENCE = [["hourly", "Every hour"], ["every_6_hours", "Every 6 hours"], ["every_12_hours", "Every 12 hours"], ["daily", "Daily"]];
-const RATIO_ASPECT = { "9:16": "9x16", "1:1": "1x1", "16:9": "16x9" };
+const VIDEO_ASPECT = "16x9";  // every video is landscape, so it fills the 16:9 preview frame
 
 const DEFAULTS = {
   topic: "", website: "", website_notes: "", text: "", script: "", verbatim: false,
@@ -218,10 +218,10 @@ export default function Create() {
 
   /* Follow a post being made until it is ready, then show it for review (or the result).
    * The job is remembered for this browser tab, so leaving Create and coming back shows the same progress. */
-  async function track(executionId, withVideo, mode) {
-    setResult({ kind: "progress", steps: {}, errors: [], video: withVideo });
+  async function track(executionId, withImage, withVideo, mode) {
+    setResult({ kind: "progress", steps: {}, errors: [], image: withImage, video: withVideo });
     const record = await followExecution(executionId,
-      (status) => setResult({ kind: "progress", steps: status.steps || {}, errors: status.errors || [], video: withVideo }),
+      (status) => setResult({ kind: "progress", steps: status.steps || {}, errors: status.errors || [], image: withImage, video: withVideo }),
       () => !alive.current);
     if (!record || !alive.current) return;  // left the page: the job stays saved and resumes on return
     forgetJob();
@@ -246,7 +246,7 @@ export default function Create() {
     if (job.source) setSource(job.source);
     if (job.when) setWhen(job.when);
     setBusy(true);
-    track(job.id, job.video, job.when)
+    track(job.id, job.image !== false, job.video, job.when)
       .catch((err) => { if (!alive.current) return; forgetJob(); setResult(null); setError(err.message); })
       .finally(() => { if (alive.current) setBusy(false); });
   }, []);  // eslint-disable-line react-hooks/exhaustive-deps
@@ -265,24 +265,20 @@ export default function Create() {
   const platforms = CHANNELS.map((c) => c[0]).filter((p) => f.platforms[p]);
   const draftPlatforms = PREVIEW_ORDER.filter((p) => f.platforms[p]);
   const video = f.video_choice !== "none";
-  // Post + Video, once both are made: the preview (post | video, equal size) goes on top at full width and the
+  const image = f.video_choice !== "generate" && f.image_choice !== "none";  // "generate" = video only
+  // Post + Video, once both are made: the preview (post | video, equal height) goes on top at full width and the
   // options are listed below it. While the options are being chosen (and while it is being made) the layout stays as is.
   const made = (result?.kind === "approval" || result?.kind === "result") ? result.record : null;
-  const pairMode = Boolean(made?.image_path && made?.video_path
-    && !["video_only", "image_only"].includes(made.preferences?.media_mix));
+  // A video on its own gets the same layout: the side column is too narrow for the full-size video frame.
+  const pairMode = Boolean(made?.video_path && made.preferences?.media_mix !== "image_only");
   useEffect(() => {
-    if (pairMode) window.scrollTo({ top: 0, behavior: "smooth" });  // show the finished post and video at the top
+    if (pairMode) window.scrollTo({ top: 0, behavior: "auto" });  // show the finished post and video at the top
   }, [pairMode]);
   const upload = f.image_choice === "upload";
 
   // The file's preview (in the upload box and in the draft preview)
   const uploadUrl = useMemo(() => (upload && file ? URL.createObjectURL(file) : null), [upload, file]);
   useEffect(() => () => { if (uploadUrl) URL.revokeObjectURL(uploadUrl); }, [uploadUrl]);
-
-  // The video shape is the first channel's natural one (the shape picker is not offered)
-  const videoAspect = draftPlatforms.length
-    ? RATIO_ASPECT[formatOf(draftPlatforms[0], {}).ratio] || VIDEO_ASPECT_FOR[draftPlatforms[0]]
-    : "16x9";
 
   const draftText = (() => {
     if (source === "topic") return f.topic.trim();
@@ -332,8 +328,10 @@ export default function Create() {
     platforms.forEach((p) => data.append("platforms", p));
     if (platforms.includes("whatsapp")) groups.forEach((g) => data.append("whatsapp_group_ids", g));
 
-    const choice = f.image_choice;
-    if (choice === "none" && platforms.includes("instagram")) {
+    // Generate video = the video only (no image is made); Post + Video = the post with its image, and the video
+    const videoOnly = f.video_choice === "generate";
+    const choice = videoOnly ? "none" : f.image_choice;
+    if (choice === "none" && !videoOnly && platforms.includes("instagram")) {
       throw new Error("Instagram posts need an image. Choose Ad creative, Illustration or upload one.");
     }
     const prefs = {
@@ -348,8 +346,9 @@ export default function Create() {
     };
     if (video) {
       prefs.video_mode = "generate";
-      if (choice !== "none") prefs.media_mix = f.media_mix || "both";
-      prefs.video_aspect = videoAspect || "16x9";
+      if (videoOnly) prefs.media_mix = "video_only";
+      else if (choice !== "none") prefs.media_mix = f.media_mix || "both";
+      prefs.video_aspect = VIDEO_ASPECT;
       prefs.video_max_seconds = Math.min(60, Math.max(5, Math.round(Number(val("video_max_seconds")) || 5)));
       prefs.video_voice = val("video_voice") || "Charon";
       prefs.video_style = val("video_style") || "social";
@@ -420,8 +419,8 @@ export default function Create() {
         toast("Schedule created");
         return;
       }
-      saveJob({ id: body.execution_id, video, when, source, f });
-      await track(body.execution_id, video, when);
+      saveJob({ id: body.execution_id, image, video, when, source, f });
+      await track(body.execution_id, image, video, when);
     } catch (err) {
       if (!alive.current) return;
       forgetJob();
@@ -693,15 +692,15 @@ export default function Create() {
               <h3>Your post will appear here</h3>
               <p>Pick a topic and channels, then click Create post.</p>
               <div id="draft-preview" className="draft-preview" aria-label="Preview of your post by channel">
-                <DraftPreview platforms={draftPlatforms} formats={{}} text={draftText} upload={uploadUrl}
-                  imageKind={IMAGE_KIND[f.image_choice] || "image"} videoAspect={video ? videoAspect : null}
+                <DraftPreview platforms={draftPlatforms} formats={{}} text={draftText} upload={f.video_choice === "generate" ? null : uploadUrl}
+                  imageKind={f.video_choice === "generate" ? "none" : IMAGE_KIND[f.image_choice] || "image"} videoAspect={video ? VIDEO_ASPECT : null}
                   link={source === "website" ? f.website.trim() : ""} active={active} onActive={setActive} />
               </div>
             </div>
           )}
           {result && (
             <div id="result-body">
-              {result.kind === "progress" && <Progress steps={result.steps} errors={result.errors} video={result.video} />}
+              {result.kind === "progress" && <Progress steps={result.steps} errors={result.errors} image={result.image} video={result.video} />}
               {result.kind === "approval" && <Approval record={result.record} stacked />}
               {result.kind === "result" && <ResultPanel record={result.record} schedule={result.schedule} expectSchedule={result.expectSchedule} />}
               {result.kind === "scheduled" && (

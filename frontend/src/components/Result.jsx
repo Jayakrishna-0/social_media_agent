@@ -13,7 +13,7 @@ export const VIDEO_STYLES = [
   ["social", "Social clip: Claude picks the format"],
   ["capability_drop", "Capability drop (~24 s, “X can now…”)"],
   ["use_case", "Use-case story (~25 s)"],
-  ["micro_loop", "Micro-loop (8 s, square, loops, no voice)"],
+  ["micro_loop", "Micro-loop (8 s, loops, no voice)"],
   ["launch", "Launch film (headline scenes)"],
 ];
 export const VIDEO_VOICES = [

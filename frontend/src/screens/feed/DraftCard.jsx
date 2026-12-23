@@ -144,7 +144,7 @@ export default function DraftCard({ record: r, channels = [], view = null, onRep
   const leave = (message) => {
     toast(message);
     setLeaving(true);
-    leaveTimer.current = setTimeout(() => onLeave(r.execution_id), 220);
+    leaveTimer.current = setTimeout(() => onLeave(r.execution_id), 130);
     refreshStatus();
   };
 

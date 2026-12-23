@@ -12,7 +12,7 @@ const VIDEO_STYLES = [
   ["social", "Social clip: Claude picks the format"],
   ["capability_drop", "Capability drop (“X can now…”)"],
   ["use_case", "Use-case story"],
-  ["micro_loop", "Micro-loop (square, loops, no voice, up to 12 s)"],
+  ["micro_loop", "Micro-loop (loops, no voice, up to 12 s)"],
   ["launch", "Launch film (headline scenes)"],
 ];
 const VOICES = [
@@ -166,7 +166,7 @@ export default function Feed() {
               {VIDEO_STYLES.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
             </select></label>
           <label className="field"><span>Voice-over</span>
-            {/* a micro-loop is a silent square loop: the voice-over choice does not apply */}
+            {/* a micro-loop is a silent loop: the voice-over choice does not apply */}
             <select id="gen-video-voice" value={voice} disabled={style === "micro_loop"} onChange={(e) => setVoice(e.target.value)}>
               {VOICES.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
             </select></label>

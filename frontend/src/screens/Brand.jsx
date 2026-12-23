@@ -98,7 +98,7 @@ export default function Brand() {
       setWebsite(result.draft.website_url || site);
       toast(result.source === "search" ? "Drafted from web search results. Check every detail, then save."
         : "Done. Check the details, then save.", "info");
-      setTimeout(() => formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 0);
+      setTimeout(() => formRef.current?.scrollIntoView({ behavior: "auto", block: "start" }), 0);
     } catch (err) {
       if (errorCode(err) === "website_blocked") {
         setBlocked({ site: err.body.detail.website || site }); // ask: web search results, or fill in the fields
@@ -220,7 +220,7 @@ export default function Brand() {
           setFromSearch(false);
           setForm((cur) => ({ ...cur, website_url: cur.website_url || site }));
           setTimeout(() => {
-            formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+            formRef.current?.scrollIntoView({ behavior: "auto", block: "start" });
             document.getElementById("bf-name")?.focus();
           }, 0);
         }} />

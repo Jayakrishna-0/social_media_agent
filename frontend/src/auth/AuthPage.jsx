@@ -120,7 +120,7 @@ export default function AuthPage({ onAuthed, onAdminKey }) {
     ring.className = "btn-ripple";
     ring.style.cssText = `width:${size}px;height:${size}px;left:${e.clientX - r.left - size / 2}px;top:${e.clientY - r.top - size / 2}px`;
     btn.appendChild(ring);
-    setTimeout(() => ring.remove(), 650);
+    setTimeout(() => ring.remove(), 200);
   };
 
   // Sign in and Sign up each keep their own email and password: what is typed on one tab never shows on the other

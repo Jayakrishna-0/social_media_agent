@@ -22,7 +22,7 @@ const frameRatio = (text) => { const [a, b] = String(text).split("/").map(Number
 const channelName = (platform) => PLATFORMS[platform].label.replace(" (Twitter)", "");
 
 /** One platform's post as it will look: the picture/video in that platform's format, and the text. */
-function PreviewSlide({ platform, frame, media, placeholder, text, textNode, note, textFirst = false, pair = null, stacked = false, column = false }) {
+function PreviewSlide({ platform, frame, media, placeholder, text, textNode, note, textFirst = false, pair = null, stacked = false, column = false, cover = false }) {
   const style = { aspectRatio: frame, "--pv-ratio": String(frameRatio(frame)) };  // the frame never grows taller than the panel allows
   const head = <div className="pv-head" key="head"><PlatformBadge platform={platform} /><strong>{channelName(platform)}</strong></div>;
   const body = textNode || <div className="pv-text" key="body">{text || ""}</div>;
@@ -51,7 +51,7 @@ function PreviewSlide({ platform, frame, media, placeholder, text, textNode, not
   const stack = Boolean(pair && stacked);
   const mediaFirst = stack || (!textFirst && (platform === "instagram" || platform === "whatsapp"));
   const parts = mediaFirst ? [head, mediaBox, body, extra] : [head, body, mediaBox, extra];
-  return <div className={`pv-card pv-${platform}${stack ? " pv-card-pair" : ""}`}>{parts}</div>;
+  return <div className={`pv-card pv-${platform}${stack ? " pv-card-pair" : ""}${cover ? " pv-cover" : ""}`}>{parts}</div>;
 }
 
 /** Tabs + previous/next + dots around one visible slide. */
@@ -489,10 +489,13 @@ export function PlatformPreview({ record, editable = false, onRecord = null, sta
     const both = payload.video_path && payload.image_path && !["video_only", "image_only"].includes(current.preferences?.media_mix);
     if (both) notes.push("Goes out as two posts: the post with its image, then the video.");
     const format = formatOf(platform, formats);
-    let frame = `${format.width} / ${format.height}`;
+    // The same two frames everywhere: a square post and a 16:9 video, equally tall (.pv-std in styles.css)
+    const postFrame = "1 / 1", videoFrame = "16 / 9";
+    // a nearly square picture (4:5, 1:1) fills the square; a wide or story picture is shown whole instead
+    const shape = format.width / format.height;
+    const cover = shape >= 0.75 && shape <= 1.25;
     let media = null;
-    if (payload.video_path) {  // video first (it fills the frame); a picture next to a video becomes its own post
-      frame = VIDEO_ASPECT_FOR[current.preferences?.video_aspect] || "16 / 9";
+    if (payload.video_path) {  // video first; a picture next to a video becomes its own post
       media = <PreviewVideo path={payload.video_path} />;
     } else if (slides.length > 1) {
       media = <MediaImage className="pv-img" path={slides[slideIndex]} alt={`Carousel slide ${slideIndex + 1} of ${slides.length}`} />;
@@ -500,15 +503,15 @@ export function PlatformPreview({ record, editable = false, onRecord = null, sta
       media = <MediaImage className="pv-img" path={payload.image_path} alt={payload.image_alt_text || "Post image"} />;
     }
     const pair = both ? {
-      frame,
-      postFrame: `${format.width} / ${format.height}`,
+      frame: videoFrame,
+      postFrame,
       post: slides.length > 1
         ? <MediaImage className="pv-img" path={slides[slideIndex]} alt={`Carousel slide ${slideIndex + 1} of ${slides.length}`} />
         : <MediaImage className="pv-img" path={payload.image_path} alt={payload.image_alt_text || "Post image"} />,
       video: media,
     } : null;
     return (
-      <PreviewSlide platform={platform} frame={frame} media={media} pair={pair} stacked={stacked} column={column} text={payload.text}
+      <PreviewSlide platform={platform} frame={payload.video_path ? videoFrame : postFrame} media={media} pair={pair} stacked={stacked} column={column} cover={cover} text={payload.text}
         textNode={editable ? <InlineText key="body" platform={platform} text={payload.text} disabled={lock} onSave={(v) => saveText(platform, v)} /> : null}
         note={notes.join(" ")} placeholder={current.image_status === "FAILED" ? "The image could not be made" : "No image"} />
     );
@@ -516,7 +519,7 @@ export function PlatformPreview({ record, editable = false, onRecord = null, sta
 
   const imageWarnings = [...new Set((current.warnings || []).filter((w) => /image may contain/i.test(w)))].slice(-2);
   return (
-    <div className="pv">
+    <div className="pv pv-std">
       <p className="section-title">{editable ? "Preview: exactly what will be posted" : "Exactly what will be posted"}</p>
       {current.content_headline ? <h3 className="pv-title">{current.content_headline}</h3> : null}
       <PreviewShell platforms={platforms} active={shown} onSelect={(p) => { setActive(p); setError(""); }}>{slide}</PreviewShell>
@@ -574,22 +577,24 @@ export function DraftPreview({ platforms, formats, text, upload, imageKind, vide
   const active = platforms.includes(own) ? own : platforms[0];
   const slide = (platform) => {
     const format = formatOf(platform, formats);
-    let frame = `${format.width} / ${format.height}`;
-    let media = null;
-    let pair = null;
-    const picture = upload ? <img className="pv-img" alt="Your image" src={upload} /> : null;
-    if (videoAspect) {
-      frame = VIDEO_ASPECT_FOR[videoAspect];
-      media = <span className="pv-placeholder">Your video is made after the text</span>;
-      if (imageKind !== "none") {
-        pair = { frame, postFrame: `${format.width} / ${format.height}`, video: media, post: picture || <span className="pv-placeholder">Your {imageKind} is made for this channel</span> };
-      }
-    } else if (upload) {
-      media = picture;
-    }
+    // Before anything is made, every option (post, video, post + video) shows one frame in the post's shape
+    const frame = `${format.width} / ${format.height}`;
+    // Video only: a blank frame with just a video symbol
+    const videoMark = (
+      <span className="pv-video-mark" role="img" aria-label="Your video">
+        <svg viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round">
+          <rect x="2.5" y="5.5" width="13" height="13" rx="2.5" /><path d="M15.5 10l6-3.5v11l-6-3.5z" />
+        </svg>
+      </span>
+    );
+    const media = upload ? <img className="pv-img" alt="Your image" src={upload} />
+      : videoAspect && imageKind === "none" ? videoMark : null;
+    const placeholder = videoAspect
+      ? `Your ${imageKind} and video are made for this channel`
+      : (imageKind === "none" ? "Text only" : `Your ${imageKind} is made for this channel`);
     return (
-      <PreviewSlide platform={platform} frame={frame} media={media} pair={pair} stacked text={text || "The post text shows here once it is written."}
-        placeholder={imageKind === "none" ? "Text only" : `Your ${imageKind} is made for this channel`}
+      <PreviewSlide platform={platform} frame={frame} media={media} stacked text={text || "The post text shows here once it is written."}
+        placeholder={placeholder}
         note={link ? `Link in the post: ${link}` : ""} />
     );
   };
