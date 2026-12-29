@@ -216,6 +216,26 @@ class TwitterPayload(BaseModel):
     image_text: Optional[str] = None
 
 
+class FacebookPayload(BaseModel):
+    """A Facebook Page post (sent to every chosen Page)."""
+
+    text: str
+    image_path: Optional[str] = None
+    video_path: Optional[str] = None
+    image_text: Optional[str] = None
+    channel_ids: list[str] = Field(default_factory=list)  # Page ids this post goes to
+
+
+class SlackPayload(BaseModel):
+    """A Slack message (sent to every chosen channel)."""
+
+    text: str
+    image_path: Optional[str] = None
+    video_path: Optional[str] = None
+    image_text: Optional[str] = None
+    channel_ids: list[str] = Field(default_factory=list)  # channel ids this post goes to
+
+
 class ImageVersion(BaseModel):
     """One picture the user has had for this post (the original, a regeneration, an edit or an upload)."""
 
@@ -256,13 +276,15 @@ class FormattedPayloads(BaseModel):
     whatsapp: Optional[WhatsAppPayload] = None
     instagram: Optional[InstagramPayload] = None
     twitter: Optional[TwitterPayload] = None
+    facebook: Optional[FacebookPayload] = None
+    slack: Optional[SlackPayload] = None
     warnings: list[str] = Field(default_factory=list)
     rejected: dict[str, str] = Field(default_factory=dict)  # platform -> validation error
     media_mix: str = "both"  # how a post with an image and a video goes out (ContentPreferences.media_mix)
 
 
 class DestinationResult(BaseModel):
-    destination_id: str  # "linkedin" or "whatsapp:<group_id>"
+    destination_id: str  # "linkedin", "whatsapp:<group_id>", "facebook:<page_id>" or "slack:<channel_id>"
     platform: Platform
     target_id: Optional[str] = None
     target_name: Optional[str] = None
@@ -367,6 +389,7 @@ class ExecutionRecord(BaseModel):
     hashtags: list[str] = Field(default_factory=list)
     platforms: list[Platform] = Field(default_factory=list)
     whatsapp_group_ids: list[str] = Field(default_factory=list)
+    channel_ids: list[str] = Field(default_factory=list)  # Facebook Pages / Slack channels, "<platform>:<id>"
     preferences: ContentPreferences = Field(default_factory=ContentPreferences)
     research_sources: list[ResearchFinding] = Field(default_factory=list)
     scheduled_time: Optional[datetime] = None

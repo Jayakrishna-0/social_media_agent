@@ -1,7 +1,8 @@
 """Publishing service used by the Poster Agent.
 
 Guarantees:
-* every destination (LinkedIn, Instagram, X, each WhatsApp group) is processed independently and concurrently;
+* every destination (LinkedIn, Instagram, X, each WhatsApp group, each Facebook Page and Slack channel) is
+  processed independently and concurrently;
 * a destination is PUBLISHED only when its connector reports platform confirmation;
 * transient failures are retried with backoff; auth/validation failures are not;
 * ambiguous failures (timeouts after sending) are never retried automatically and are flagged
@@ -15,8 +16,9 @@ from pathlib import Path
 from typing import Optional
 
 from app.integrations.base_connector import BaseConnector
+from app.integrations.destination_manager import DestinationManager, noun
 from app.integrations.whatsapp_group_manager import WhatsAppGroupManager
-from app.schemas.input_schema import Platform
+from app.schemas.input_schema import CHANNEL_PLATFORMS, Platform, channels_for
 from app.schemas.post_schema import DestinationResult, ErrorKind, FormattedPayloads, PublishStatus, utcnow
 from app.storage.history_manager import HistoryManager
 from app.utils.file_handler import UnsafePathError, resolve_media
@@ -62,12 +64,14 @@ class PublishingService:
         group_manager: WhatsAppGroupManager,
         policy: RetryPolicy,
         media_dirs: list[Path],
+        destinations: Optional[DestinationManager] = None,
     ):
         self.connectors = connectors
         self.history = history
         self.group_manager = group_manager
         self.policy = policy
         self.media_dirs = media_dirs
+        self.destinations = destinations or DestinationManager(history.storage, connectors)
 
     def _resolve_image(self, relative: Optional[str]) -> Optional[Path]:
         if not relative:
@@ -84,7 +88,8 @@ class PublishingService:
         return result
 
     async def build_targets(
-        self, execution_id: str, payloads: FormattedPayloads, platforms: list[Platform], group_ids: list[str]
+        self, execution_id: str, payloads: FormattedPayloads, platforms: list[Platform], group_ids: list[str],
+        channel_ids: Optional[list[str]] = None,
     ) -> tuple[list[PublishTarget], list[DestinationResult]]:
         targets: list[PublishTarget] = []
         immediate: list[DestinationResult] = []
@@ -132,12 +137,30 @@ class PublishingService:
                         platform, f"whatsapp:{group.group_id}", payloads.whatsapp.text, image, group.group_id, group.name, video
                     )
                     targets.extend(split_media(target, payloads.media_mix, payloads.whatsapp.image_text, False))
+            elif platform in CHANNEL_PLATFORMS and getattr(payloads, platform.value, None) is not None:
+                payload = getattr(payloads, platform.value)
+                wanted = channels_for(platform, channel_ids or []) or list(payload.channel_ids)
+                if not wanted:
+                    immediate_result(platform, platform.value, PublishStatus.SKIPPED,
+                                     f"No {platform.value.title()} {noun(platform, 2)} selected")
+                    continue
+                places, rejected = await self.destinations.resolve_targets(platform, wanted)
+                for destination_id, reason in rejected.items():
+                    immediate_result(platform, f"{platform.value}:{destination_id}", PublishStatus.SKIPPED, reason,
+                                     target_id=destination_id)
+                image = self._resolve_image(payload.image_path)
+                video = self._resolve_image(payload.video_path)
+                for place in places:
+                    target = PublishTarget(platform, f"{platform.value}:{place.destination_id}", payload.text, image,
+                                           place.destination_id, place.name, video)
+                    targets.extend(split_media(target, payloads.media_mix, payload.image_text, False))
         return targets, immediate
 
     async def publish(
-        self, execution_id: str, payloads: FormattedPayloads, platforms: list[Platform], group_ids: list[str]
+        self, execution_id: str, payloads: FormattedPayloads, platforms: list[Platform], group_ids: list[str],
+        channel_ids: Optional[list[str]] = None,
     ) -> list[DestinationResult]:
-        targets, immediate = await self.build_targets(execution_id, payloads, platforms, group_ids)
+        targets, immediate = await self.build_targets(execution_id, payloads, platforms, group_ids, channel_ids)
         for result in immediate:
             await self._finalize(execution_id, result)
         first = [t for t in targets if t.reply_to is None]

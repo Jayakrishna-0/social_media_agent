@@ -10,7 +10,10 @@ from pydantic import Field, field_validator
 from app.dependencies import HTTP_422, AppContainer, get_container, rate_limit
 from app.schemas.brand_schema import AnalyzeRequest, AnalyzeResponse, BrandFields, BrandProfile
 from app.storage.brand_store import BrandError
-from app.tools.website_tools import WebsiteError, fetch_website, find_url, is_blocked, locate_website, read_from_search
+import asyncio
+
+from app.tools.web_search_tools import format_hits_for_prompt
+from app.tools.website_tools import WebsiteError, find_url, is_blocked, locate_website, read_from_search, read_site
 from app.utils.logger import get_logger
 from app.utils.retry_handler import PermanentError
 
@@ -102,7 +105,7 @@ async def analyze_brand(body: AnalyzeRequest, container: AppContainer = Depends(
                 f"Nothing useful was found about {url} in web search. Fill in the fields yourself.")}) from exc
     else:
         try:
-            page = await fetch_website(url)
+            page = await read_site(url, max_pages=8)  # the home page and its key pages (about, product, customers...)
         except Exception as exc:
             if is_blocked(exc):  # the browser shows the choice: web search results, or fill in the fields
                 log.info("Brand website %s blocked automated reading: %s", url, exc)
@@ -111,7 +114,8 @@ async def analyze_brand(body: AnalyzeRequest, container: AppContainer = Depends(
             if isinstance(exc, (WebsiteError, PermanentError)):
                 raise HTTPException(HTTP_422, f"Could not read that website: {exc}") from exc
             raise
-    analysis = await container.brand_analyzer.run(page)
+    research = await _research(provider, page.name, page.url) if not body.use_search else None
+    analysis = await container.brand_analyzer.run(page, research)
     draft = BrandFields(
         website_url=page.url,
         name=(analysis.name or page.name)[:120],
@@ -122,5 +126,22 @@ async def analyze_brand(body: AnalyzeRequest, container: AppContainer = Depends(
         content_pillars=analysis.content_pillars,
         key_facts=analysis.key_facts,
     )
+    notes = list(analysis.notes[:5])
+    if len(page.pages) <= 1 and not body.use_search:
+        notes.append("Only the home page could be read, so the facts may be thin: add more yourself.")
     return AnalyzeResponse(draft=draft, theme_color=page.theme_color, logo_urls=page.logo_urls[:6],
-                           source="search" if body.use_search else "website")
+                           source="search" if body.use_search else "website", notes=notes, pages_read=page.pages)
+
+
+async def _research(provider, name: str, url: str) -> str | None:
+    """What the web says about the brand beyond its own site (customers, results, reviews): one search, optional."""
+    if provider is None:
+        return None
+    host = (urlparse(url).hostname or "").removeprefix("www.")
+    try:
+        hits = await asyncio.wait_for(provider.search(f'"{name}" {host} customers results case study review', 6), 20)
+    except Exception as exc:  # the profile is still made from the site alone
+        log.info("Brand research search for %s failed: %s", host, exc)
+        return None
+    hits = [h for h in hits if h.snippet]
+    return format_hits_for_prompt(hits) if hits else None

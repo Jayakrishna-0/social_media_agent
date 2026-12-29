@@ -69,10 +69,13 @@ async def create_post(
     ),
     platforms: list[str] = Form(
         [Platform.LINKEDIN.value],
-        description="One or more of linkedin, whatsapp, instagram, twitter (repeat the field or comma-separate)",
+        description="One or more of linkedin, whatsapp, instagram, twitter, facebook, slack (repeat the field or comma-separate)",
         json_schema_extra=_PLATFORM_ITEMS,
     ),
     whatsapp_group_ids: list[str] = Form([], description="Repeat the field or comma-separate"),
+    channel_ids: list[str] = Form(
+        [], description="Facebook Pages / Slack channels as <platform>:<id>, e.g. slack:C0123 (repeat the field or "
+        "comma-separate). None for a platform = every Page/channel selected in Connections"),
     preferences: Optional[str] = Form(None, description="JSON object of ContentPreferences"),
     image: Optional[UploadFile] = File(None),
     website_source: Literal["website", "search"] = Form(
@@ -126,6 +129,7 @@ async def create_post(
             uploaded_image=uploaded,
             platforms=_split_commas(platforms),
             whatsapp_group_ids=_split_commas(whatsapp_group_ids),
+            channel_ids=_split_commas(channel_ids),
             preferences=prefs,
             require_approval=review,
         )

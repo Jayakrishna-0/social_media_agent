@@ -7,11 +7,12 @@ from pathlib import Path
 from typing import Optional
 
 from app.auth.context import current_user, current_user_or_none
-from app.integrations.base_connector import GroupCapableConnector, UnsupportedOperationError
+from app.integrations.base_connector import ChannelConnector, GroupCapableConnector, UnsupportedOperationError
 from app.schemas.connector_schema import (
     ConnectorCapabilities,
     ConnectorState,
     ConnectorStatus,
+    DiscoveredDestination,
     DiscoveredGroup,
     PublishOutcome,
 )
@@ -215,3 +216,58 @@ class MockWhatsAppConnector(_MockBase):
                 error_kind=ErrorKind.UNSUPPORTED,
             )
         return await super().publish(text, image_path, target_id, video_path)
+
+
+class _MockChannelBase(_MockBase, ChannelConnector):
+    """Facebook Pages / Slack channels in test mode: a fixed list, and posts are only recorded."""
+
+    supports_video = False
+    label = ""
+
+    def __init__(self, behaviour: Optional[MockBehaviour] = None, destinations: Optional[list[DiscoveredDestination]] = None):
+        super().__init__(behaviour)
+        self.destinations = destinations if destinations is not None else self._defaults()
+
+    def _defaults(self) -> list[DiscoveredDestination]:  # pragma: no cover - overridden
+        raise NotImplementedError
+
+    def _capabilities(self) -> ConnectorCapabilities:
+        return ConnectorCapabilities(
+            platform=self.platform, verified=True, can_publish_text=True, can_publish_image=True, can_discover_groups=True,
+            actions={"list_destinations": f"MOCK_{self.platform.value.upper()}_LIST",
+                     "publish_text": f"MOCK_{self.platform.value.upper()}_POST"},
+            notes=[f"Mock connector: nothing is published to {self.label}"],
+        )
+
+    async def list_destinations(self) -> list[DiscoveredDestination]:
+        if not self._is_connected():
+            raise UnsupportedOperationError(f"{self.label} is not connected")
+        return list(self.destinations)
+
+    async def publish(self, text: str, image_path: Optional[Path] = None, target_id: Optional[str] = None) -> PublishOutcome:
+        if not target_id:
+            return PublishOutcome(status=PublishStatus.SKIPPED, error=f"No {self.label} destination selected")
+        return await super().publish(text, image_path, target_id)
+
+
+class MockFacebookConnector(_MockChannelBase):
+    platform = Platform.FACEBOOK
+    label = "Facebook"
+
+    def _defaults(self) -> list[DiscoveredDestination]:
+        return [
+            DiscoveredDestination(destination_id="100000000000001", name="Mock Bakery Page", kind="page"),
+            DiscoveredDestination(destination_id="100000000000002", name="Mock Events Page", kind="page"),
+        ]
+
+
+class MockSlackConnector(_MockChannelBase):
+    platform = Platform.SLACK
+    label = "Slack"
+
+    def _defaults(self) -> list[DiscoveredDestination]:
+        return [
+            DiscoveredDestination(destination_id="C0MOCKGEN01", name="#general"),
+            DiscoveredDestination(destination_id="C0MOCKANN02", name="#announcements"),
+            DiscoveredDestination(destination_id="G0MOCKTEAM3", name="#team-private", kind="private_channel"),
+        ]

@@ -30,9 +30,10 @@ class CaptionGeneratorAgent(SocialAgent):
     instructions = [
         "Adapt the given post for each platform without changing its facts.",
         "linkedin_caption: professional, scannable, short paragraphs, the full post (no hashtags inside).",
-        "whatsapp_message: conversational and concise (under 120 words), suited to a group chat (no hashtags inside).",
+        "whatsapp_message: conversational and concise (under 120 words), suited to a group chat (no hashtags inside). "
+        "It is also the Slack message, so keep it readable as plain text.",
         "instagram_caption: engaging, visual hook in the first line, short paragraphs, under 150 words (no hashtags inside). "
-        "Only needed when instagram is a platform; otherwise leave it empty.",
+        "It is also the Facebook Page post. Only needed when instagram or facebook is a platform; otherwise leave it empty.",
         "twitter_text: one punchy tweet under 240 characters, no links or thread markers (no hashtags inside). "
         "Only needed when twitter is a platform; otherwise leave it empty.",
         "hashtags: specific and relevant to the topic and angle, no generic filler like #Motivation.",
@@ -70,7 +71,7 @@ class CaptionGeneratorAgent(SocialAgent):
             captions.linkedin_caption = data.content
         if not captions.whatsapp_message.strip():
             captions.whatsapp_message = data.content
-        if Platform.INSTAGRAM in data.platforms and not captions.instagram_caption.strip():
+        if {Platform.INSTAGRAM, Platform.FACEBOOK} & set(data.platforms) and not captions.instagram_caption.strip():
             captions.instagram_caption = captions.linkedin_caption
         if Platform.TWITTER in data.platforms and not captions.twitter_text.strip():
             captions.twitter_text = captions.whatsapp_message  # the formatter shortens it to fit

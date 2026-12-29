@@ -5,7 +5,10 @@ import { useSession } from "../session.jsx";
 import { ExecBadge } from "../components/Badges.jsx";
 import { PlatformBadge } from "../components/Logos.jsx";
 
-const CHANNELS = [["linkedin", "LinkedIn"], ["whatsapp", "WhatsApp"], ["instagram", "Instagram"], ["twitter", "X (Twitter)"]];
+const CHANNELS = [
+  ["linkedin", "LinkedIn"], ["whatsapp", "WhatsApp"], ["instagram", "Instagram"], ["twitter", "X (Twitter)"],
+  ["facebook", "Facebook"], ["slack", "Slack"],
+];
 const total = (path) => api(path).then((r) => r.total || 0).catch(() => 0);
 
 function Stat({ tone, value, label, hint, href }) {

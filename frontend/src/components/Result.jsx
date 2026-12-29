@@ -7,7 +7,11 @@ import { DestBadge, MediaImage } from "./Badges.jsx";
 import { PLATFORMS, PlatformBadge } from "./Logos.jsx";
 import { PlatformPreview } from "./Preview.jsx";
 
-const CAPTION_FIELDS = { linkedin: "caption", whatsapp: "whatsapp_message", instagram: "instagram_caption", twitter: "twitter_text" };
+// Facebook Page posts use the photo-style caption; Slack messages use the chat-style text
+const CAPTION_FIELDS = {
+  linkedin: "caption", whatsapp: "whatsapp_message", instagram: "instagram_caption", twitter: "twitter_text",
+  facebook: "instagram_caption", slack: "whatsapp_message",
+};
 
 export const VIDEO_STYLES = [
   ["social", "Social clip: Claude picks the format"],
@@ -91,7 +95,7 @@ export function CaptionPreview({ record }) {
   const current = platforms.includes(active) ? active : platforms[0] || null;
   const tags = (record.hashtags || []).join(" ");
   const base = current ? record[CAPTION_FIELDS[current]] : record.generated_content;
-  const text = tags && current !== "twitter" ? `${base}\n\n${tags}` : base;
+  const text = tags && current !== "twitter" && current !== "slack" ? `${base}\n\n${tags}` : base;
   const copy = async () => {
     try { await navigator.clipboard.writeText(text); toast("Copied"); } catch { toast("Copy is not available here", "error"); }
   };

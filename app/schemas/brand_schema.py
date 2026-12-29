@@ -28,11 +28,17 @@ class BrandAnalysis(BaseModel):
     competitors: list[str] = Field(default_factory=list, description="2-5 likely competitors or alternatives (names only)")
     content_pillars: list[str] = Field(
         default_factory=list,
-        description="4-6 recurring post themes for this brand, each 3-8 words (e.g. 'customer time savings')",
+        description="5-8 recurring post themes for this brand, each 3-8 words, each backed by at least two key_facts",
     )
     key_facts: list[str] = Field(
         default_factory=list,
-        description="3-8 short facts stated on the website (features, numbers, guarantees) that posts may use",
+        description="Up to 25 short, specific facts stated on the website (features, numbers, customers, use cases, "
+        "guarantees) that posts may use; as many as the website supports",
+    )
+    notes: list[str] = Field(
+        default_factory=list,
+        description="Short notes for the owner: where the website contradicts itself, and what is missing for posts "
+        "(e.g. 'no customer stories found')",
     )
 
 
@@ -116,7 +122,7 @@ class BrandFields(BaseModel):
     @field_validator("key_facts")
     @classmethod
     def _facts(cls, v: list[str]) -> list[str]:
-        return _clean_list(v, 12, 240)
+        return _clean_list(v, 30, 240)
 
 
 class BrandProfile(BrandFields):
@@ -151,6 +157,8 @@ class AnalyzeResponse(BaseModel):
     theme_color: Optional[str] = None
     logo_urls: list[str] = Field(default_factory=list)
     source: Literal["website", "search"] = "website"  # "search": drafted from web search results, check it
+    notes: list[str] = Field(default_factory=list)  # conflicts on the site, missing material (shown to the user)
+    pages_read: list[str] = Field(default_factory=list)  # the site's pages the draft was made from
 
 
 def brand_brief(profile: BrandProfile) -> str:

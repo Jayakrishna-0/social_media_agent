@@ -5,7 +5,13 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Optional
 
-from app.schemas.connector_schema import ConnectorCapabilities, ConnectorStatus, DiscoveredGroup, PublishOutcome
+from app.schemas.connector_schema import (
+    ConnectorCapabilities,
+    ConnectorStatus,
+    DiscoveredDestination,
+    DiscoveredGroup,
+    PublishOutcome,
+)
 from app.schemas.input_schema import Platform
 
 
@@ -67,3 +73,17 @@ class GroupCapableConnector(BaseConnector):
     @abstractmethod
     async def list_groups(self) -> list[DiscoveredGroup]:
         """Return the real groups available to the connected account, or raise UnsupportedOperationError."""
+
+
+class ChannelConnector(BaseConnector):
+    """A platform that posts into places the user picks from a list (Facebook Pages, Slack channels).
+
+    ``publish`` receives the picked place's id as ``target_id``.
+    """
+
+    @abstractmethod
+    async def list_destinations(self) -> list[DiscoveredDestination]:
+        """The places the connected account can post to, exactly as the platform returned them.
+
+        Raises UnsupportedOperationError when the account is not connected or the list cannot be read.
+        """

@@ -19,6 +19,7 @@ class PosterInput(BaseModel):
     payloads: FormattedPayloads
     platforms: list[Platform]
     whatsapp_group_ids: list[str] = Field(default_factory=list)
+    channel_ids: list[str] = Field(default_factory=list)  # Facebook Pages / Slack channels, "<platform>:<id>"
 
 
 class ConnectorReadiness(BaseModel):
@@ -27,7 +28,7 @@ class ConnectorReadiness(BaseModel):
 
 class PosterAgent(SocialAgent):
     name = "Poster Agent"
-    role = "Publishes posts to LinkedIn and selected WhatsApp groups and reports exact results"
+    role = "Publishes posts to every chosen platform, WhatsApp group, Facebook Page and Slack channel and reports exact results"
     output_schema = ConnectorReadiness
     instructions = [
         "You report on publishing readiness using the provided tools.",
@@ -38,7 +39,7 @@ class PosterAgent(SocialAgent):
         self.publishing = publishing
 
         async def connector_capabilities(platform: str) -> dict:
-            """Return the verified capabilities of the connector for 'linkedin' or 'whatsapp'."""
+            """Return the verified capabilities of one platform's connector, e.g. 'linkedin', 'whatsapp' or 'slack'."""
             connector = publishing.connectors.get(Platform(platform))
             if connector is None:
                 return {"platform": platform, "available": False}
@@ -53,5 +54,5 @@ class PosterAgent(SocialAgent):
 
     async def run(self, data: PosterInput) -> list[DestinationResult]:
         return await self.publishing.publish(
-            data.execution_id, data.payloads, data.platforms, data.whatsapp_group_ids
+            data.execution_id, data.payloads, data.platforms, data.whatsapp_group_ids, data.channel_ids
         )

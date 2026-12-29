@@ -275,21 +275,55 @@ READ_TEXT_PROMPT = (
 )
 
 
+def _forms(word: str) -> set[str]:
+    """The ways one approved word may correctly appear when read back: any apostrophe, without a possessive "'s",
+    singular or plural, and each part of a hyphenated word on its own ('AI-powered' may be read as 'AI powered')."""
+    w = word.lower().replace("’", "'").replace("‘", "'").strip("'-")
+    out = {w, w.replace("-", ""), w.replace("'", "")}
+    if w.endswith("'s"):
+        out.add(w[:-2])
+    for part in re.split(r"[-']", w):
+        if len(part) >= 2:
+            out.add(part)
+    for f in list(out):
+        out |= {f + "s", f + "es"}
+        if f.endswith("es") and len(f) > 4:
+            out.add(f[:-2])
+        if f.endswith("s") and len(f) > 3:
+            out.add(f[:-1])
+    return {f for f in out if f}
+
+
+def _vocab(expected: list[str]) -> tuple[set[str], set[str]]:
+    """(every accepted form of the approved words, the approved words themselves for near-miss matching)."""
+    accepted: set[str] = set()
+    base: set[str] = set()
+    for text in expected:
+        for w in _WORD.findall(text.replace("’", "'")):
+            accepted |= _forms(w)
+            base.add(w.lower())
+    return accepted, base
+
+
+def _read_tokens(read_words: list[str]) -> list[str]:
+    return [w for chunk in read_words for w in _WORD.findall(chunk.replace("’", "'"))]
+
+
 def spelling_errors(read_words: list[str], expected: list[str]) -> list[tuple[str, str]]:
     """Words on the image that are near-misses of an approved word: ('knewledge', 'knowledge').
 
-    Unrelated words (a logo, decorative lettering) are ignored; only garbled approved words count.
+    Unrelated words (a logo, decorative lettering) are ignored; only garbled approved words count. A correct word
+    read back a little differently (curly apostrophe, a hyphenated word split in two, singular/plural) is not an
+    error: each false alarm would cost a whole redraw.
     """
-    vocab = {w.lower() for text in expected for w in _WORD.findall(text)}
+    accepted, base = _vocab(expected)
     errors: list[tuple[str, str]] = []
-    for chunk in read_words:
-        for word in _WORD.findall(chunk):
-            lower = word.lower()
-            if lower in vocab:
-                continue
-            close = difflib.get_close_matches(lower, vocab, n=1, cutoff=0.75)
-            if close and (word, close[0]) not in errors:
-                errors.append((word, close[0]))
+    for word in _read_tokens(read_words):
+        if _forms(word) & accepted:
+            continue
+        close = difflib.get_close_matches(word.lower(), base, n=1, cutoff=0.75)
+        if close and (word, close[0]) not in errors:
+            errors.append((word, close[0]))
     return errors
 
 
@@ -300,14 +334,12 @@ MIN_EXTRA_WORDS = 2
 def extra_words(read_words: list[str], expected: list[str]) -> list[str]:
     """Words on the image that are neither approved nor a misspelling of an approved word
     (gibberish on device screens, fake watermarks, invented labels)."""
-    vocab = {w.lower() for text in expected for w in _WORD.findall(text)}
+    accepted, base = _vocab(expected)
     extras: list[str] = []
-    for chunk in read_words:
-        for word in _WORD.findall(chunk):
-            lower = word.lower()
-            if lower in vocab or difflib.get_close_matches(lower, vocab, n=1, cutoff=0.75) or word in extras:
-                continue
-            extras.append(word)
+    for word in _read_tokens(read_words):
+        if _forms(word) & accepted or difflib.get_close_matches(word.lower(), base, n=1, cutoff=0.75) or word in extras:
+            continue
+        extras.append(word)
     return extras
 
 

@@ -6,7 +6,10 @@ import { useSession } from "../session.jsx";
 import DraftCard from "./feed/DraftCard.jsx";
 
 const MEDIA = [["image", "Image"], ["video", "Video"], ["image_video", "Image + video"], ["text", "Text only"]];
-const PLATFORM_CHOICES = [["linkedin", "LinkedIn"], ["instagram", "Instagram"], ["twitter", "X (Twitter)"], ["whatsapp", "WhatsApp groups"]];
+const PLATFORM_CHOICES = [
+  ["linkedin", "LinkedIn"], ["instagram", "Instagram"], ["twitter", "X (Twitter)"], ["facebook", "Facebook Pages"],
+  ["whatsapp", "WhatsApp groups"], ["slack", "Slack channels"],
+];
 const VIDEO_STYLES = [
   ["social", "Social clip: Claude picks the format"],
   ["capability_drop", "Capability drop (“X can now…”)"],

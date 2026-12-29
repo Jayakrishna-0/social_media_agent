@@ -82,6 +82,25 @@ def _pick(data: dict[str, Any], cols: Iterable[str]) -> dict[str, Any]:
     return {c: data.get(c) for c in cols}
 
 
+def _split_targets(rows: list[dict]) -> tuple[list[str], list[str], list[str]]:
+    """post_targets / schedule_targets rows -> (platforms, WhatsApp group ids, "<platform>:<id>" channel ids)."""
+    platforms = [t["platform"] for t in rows if t["group_id"] is None]
+    groups = [t["group_id"] for t in rows if t["group_id"] is not None and t["platform"] == "whatsapp"]
+    channels = [f"{t['platform']}:{t['group_id']}" for t in rows if t["group_id"] is not None and t["platform"] != "whatsapp"]
+    return platforms, groups, channels
+
+
+def _join_targets(data: dict[str, Any]) -> list[tuple[str, Optional[str]]]:
+    """The reverse of _split_targets: one row per platform, per WhatsApp group and per channel."""
+    targets: list[tuple[str, Optional[str]]] = [(p, None) for p in data["platforms"]]
+    targets += [("whatsapp", g) for g in data.get("whatsapp_group_ids") or []]
+    for key in data.get("channel_ids") or []:
+        platform, _, destination_id = key.partition(":")
+        if destination_id:
+            targets.append((platform, destination_id))
+    return targets
+
+
 # ---------------------------------------------------------------------------------------------
 # collection mappers
 # ---------------------------------------------------------------------------------------------
@@ -183,6 +202,26 @@ class _WhatsAppGroups(_Mapper):
         _upsert(cur, "whatsapp_groups", ("store_key",), {"store_key": key, **_pick(data, self.COLS)})
 
 
+class _Destinations(_Mapper):
+    """Facebook Pages / Slack channels (connector_schema.Destination)."""
+
+    table, key_col = "destinations", "store_key"
+    COLS = ("platform", "destination_id", "user_id", "brand_id", "name", "kind", "selected", "enabled", "available",
+            "can_post", "problem", "discovered_at", "last_seen_at")
+
+    def load(self, cur, keys=None):
+        from app.schemas.connector_schema import Destination
+
+        rows = _select(cur, f"SELECT store_key, {', '.join(self.COLS)} FROM destinations", "store_key", keys)
+        return {row["store_key"]: _json(Destination.model_validate(row)) for row in rows}
+
+    def write(self, cur, key, record):
+        from app.schemas.connector_schema import Destination
+
+        data = _json(Destination.model_validate(record))
+        _upsert(cur, "destinations", ("store_key",), {"store_key": key, **_pick(data, self.COLS)})
+
+
 class _ConnectorStatus(_Mapper):
     table, key_col = "connector_status", "store_key"
     COLS = ("platform", "mode", "state", "connected_account_id", "capabilities", "error", "last_checked")
@@ -227,8 +266,7 @@ class _Schedules(_Mapper):
             sid = row["schedule_id"]
             data = _pick(row, self.COLS)
             data["slots"] = [{"slot_id": s["slot_id"], "time": s["time"]} for s in slots[sid]]
-            data["platforms"] = [t["platform"] for t in targets[sid] if t["group_id"] is None]
-            data["whatsapp_group_ids"] = [t["group_id"] for t in targets[sid] if t["group_id"] is not None]
+            data["platforms"], data["whatsapp_group_ids"], data["channel_ids"] = _split_targets(targets[sid])
             if row["last_execution_id"]:
                 data["last_execution"] = {"execution_id": row["last_execution_id"], "slot_id": row["last_execution_slot_id"],
                                           "status": row["last_execution_status"], "at": row["last_execution_at"]}
@@ -249,7 +287,7 @@ class _Schedules(_Mapper):
         cur.execute("DELETE FROM schedule_targets WHERE schedule_id = %s", (key,))
         _insert_many(cur, "schedule_slots", [{"schedule_id": key, "position": i, "slot_id": s["slot_id"], "time": s["time"]}
                                              for i, s in enumerate(data["slots"])])
-        targets = [(p, None) for p in data["platforms"]] + [("whatsapp", g) for g in data["whatsapp_group_ids"]]
+        targets = _join_targets(data)
         _insert_many(cur, "schedule_targets", [{"schedule_id": key, "position": i, "platform": p, "group_id": g}
                                                for i, (p, g) in enumerate(targets)])
 
@@ -280,7 +318,7 @@ class _Posts(_Mapper):
     CHILD_TABLES = ("post_targets", "post_steps", "content_versions", "image_versions", "post_videos",
                     "research_sources", "post_destinations", "token_usage")
     # Fields stored outside the posts row (checked by tests/test_postgres_storage.py)
-    CHILD_FIELDS = ("platforms", "whatsapp_group_ids", "steps", "step_timings", "content_versions", "image_versions",
+    CHILD_FIELDS = ("platforms", "whatsapp_group_ids", "channel_ids", "steps", "step_timings", "content_versions", "image_versions",
                     "research_sources", "destination_results", "token_usage", "token_usage_by_agent",
                     "total_token_usage") + VIDEO
 
@@ -304,8 +342,7 @@ class _Posts(_Mapper):
         for row in rows:
             eid = row["execution_id"]
             data = dict(row)
-            data["platforms"] = [t["platform"] for t in targets[eid] if t["group_id"] is None]
-            data["whatsapp_group_ids"] = [t["group_id"] for t in targets[eid] if t["group_id"] is not None]
+            data["platforms"], data["whatsapp_group_ids"], data["channel_ids"] = _split_targets(targets[eid])
             data["steps"] = {s["step"]: s["status"] for s in steps[eid]}
             data["step_timings"] = {s["step"]: _pick(s, self.TIMING) for s in steps[eid] if s["started_at"] is not None}
 
@@ -357,7 +394,7 @@ class _Posts(_Mapper):
         for table in self.CHILD_TABLES:  # content_version_texts / image_version_files cascade from their versions
             cur.execute(f"DELETE FROM {table} WHERE execution_id = %s", (key,))
 
-        targets = [(p, None) for p in data["platforms"]] + [("whatsapp", g) for g in data["whatsapp_group_ids"]]
+        targets = _join_targets(data)
         _insert_many(cur, "post_targets", [{"execution_id": key, "position": i, "platform": p, "group_id": g}
                                            for i, (p, g) in enumerate(targets)])
         timings = data["step_timings"]
@@ -408,6 +445,7 @@ MAPPERS: dict[Collection, _Mapper] = {
     Collection.BRANDS: _Brands(),
     Collection.TOPICS: _Topics(),
     Collection.WHATSAPP_GROUPS: _WhatsAppGroups(),
+    Collection.DESTINATIONS: _Destinations(),
     Collection.CONNECTOR_STATUS: _ConnectorStatus(),
     Collection.SCHEDULES: _Schedules(),
     Collection.HISTORY: _Posts(),

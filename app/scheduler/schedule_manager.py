@@ -34,6 +34,7 @@ from app.utils.duplicate_checker import normalize_topic_key
 from app.utils.logger import get_logger
 
 if TYPE_CHECKING:
+    from app.integrations.destination_manager import DestinationManager
     from app.integrations.whatsapp_group_manager import WhatsAppGroupManager
     from app.scheduler.jobs import ScheduledJobRunner
 
@@ -69,12 +70,14 @@ class ScheduleManager:
         history: HistoryManager,
         scheduler: SchedulerService,
         group_manager: "WhatsAppGroupManager",
+        destinations: Optional["DestinationManager"] = None,
     ):
         self.settings = settings
         self.storage = storage
         self.history = history
         self.scheduler = scheduler
         self.group_manager = group_manager
+        self.destinations = destinations  # Facebook Pages and Slack channels
         self.runner: Optional["ScheduledJobRunner"] = None
 
     # -- helpers --------------------------------------------------------------
@@ -208,11 +211,13 @@ class ScheduleManager:
         source = await self.source_execution(source_execution_id)
         start_at, end_at = window or self.resolve_window(config)
         group_ids = config.whatsapp_group_ids if config.whatsapp_group_ids is not None else list(source.whatsapp_group_ids)
+        channel_ids = config.channel_ids if config.channel_ids is not None else list(source.channel_ids)
         schedule = await self._save_new(
             config,
             start_at,
             end_at,
             group_ids,
+            channel_ids=channel_ids,
             source_execution_id=source.execution_id,
             topic_id=source.topic_id,
             original_topic=source.original_topic,
@@ -268,6 +273,7 @@ class ScheduleManager:
             config,
             *window,
             request.whatsapp_group_ids,
+            channel_ids=list(request.channel_ids),
             original_topic=request.topic,
             topic_key=normalize_topic_key(request.topic),
             input_type=request.input_type,
@@ -287,6 +293,7 @@ class ScheduleManager:
         **fields,
     ) -> ScheduleRecord:
         await self._validate_groups(group_ids)
+        await self._validate_channels(fields.get("channel_ids") or [])
         # Times may arrive with a bare UTC offset (e.g. restored from JSON); express them in the
         # schedule's named timezone so wall-clock slots and DST rules are right.
         tz_name = config.timezone or self.settings.default_timezone
@@ -328,6 +335,14 @@ class ScheduleManager:
         if rejected:
             raise ScheduleValidationError(f"WhatsApp groups not selectable: {rejected}")
 
+    async def _validate_channels(self, channel_ids: list[str]) -> None:
+        """Facebook Pages / Slack channels must be ones found for the account and turned on in Connections."""
+        if not channel_ids or self.destinations is None:
+            return
+        problems = await self.destinations.validate_keys(channel_ids)
+        if problems:
+            raise ScheduleValidationError("These Pages/channels can't receive posts: " + "; ".join(problems.values()))
+
     # -- CRUD --------------------------------------------------------------------
     async def get(self, schedule_id: str) -> Optional[ScheduleRecord]:
         raw = await self.storage.get(Collection.SCHEDULES, schedule_id)
@@ -368,6 +383,8 @@ class ScheduleManager:
         groups = [g for g in groups if g not in changes.remove_whatsapp_group_ids]
         groups += [g for g in changes.add_whatsapp_group_ids if g not in groups]
         await self._validate_groups([g for g in groups if g not in current.whatsapp_group_ids])
+        channels = list(current.channel_ids) if changes.channel_ids is None else list(changes.channel_ids)
+        await self._validate_channels([c for c in channels if c not in current.channel_ids])
 
         frequency = changes.frequency or current.frequency
         interval = frequency in INTERVAL_HOURS
@@ -416,6 +433,7 @@ class ScheduleManager:
             if changes.preferences is not None:
                 s.preferences = changes.preferences
             s.whatsapp_group_ids = groups
+            s.channel_ids = channels
             s.end_at = end_at
             s.end_date = end_at.date() if end_at else None
 

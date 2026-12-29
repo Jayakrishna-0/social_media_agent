@@ -20,7 +20,7 @@ from app.config import PROJECT_ROOT
 from app.dependencies import AppContainer, connect_rate_limit, get_container, get_current_user
 from app.integrations.base_connector import BaseConnector
 from app.schemas.connector_schema import ConnectorState, ConnectorStatus
-from app.schemas.input_schema import Platform
+from app.schemas.input_schema import CHANNEL_PLATFORMS, Platform
 from app.storage.base_storage import Collection
 from app.storage.json_storage import to_record
 from app.utils.logger import get_logger
@@ -179,6 +179,10 @@ async def disconnect_platform(platform: Platform, user: UserContext = Depends(ge
             # The saved groups belong to the old account; the next account's groups are found afresh.
             cleared = await container.group_manager.clear()
             log.info("Cleared %d saved WhatsApp group(s) of %s after disconnect", cleared, user.scope_id)
+        elif platform in CHANNEL_PLATFORMS:
+            # Same for Facebook Pages / Slack channels: they belong to the account that was removed.
+            cleared = await container.destinations.clear(platform)
+            log.info("Cleared %d saved %s place(s) of %s after disconnect", cleared, platform.value, user.scope_id)
         if connector.mode != "mock" and user.uses_env_pins:
             await _forget_env_pin(container, platform)
         forget_cached_status(user.composio_user_id)

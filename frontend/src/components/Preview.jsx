@@ -9,6 +9,14 @@ import {
 import { MediaImage } from "./Badges.jsx";
 import { useConfirm } from "./Dialog.jsx";
 import { PLATFORMS, PlatformBadge } from "./Logos.jsx";
+import { channelNoun } from "./ChannelPicker.jsx";
+
+/** "Goes to 2 Slack channels." for the channels/Pages a payload is sent to, else null. */
+function channelNote(platform, payload) {
+  if (!["facebook", "slack"].includes(platform)) return null;
+  const n = (payload?.channel_ids || []).length;
+  return n ? `Goes to ${n} ${PLATFORMS[platform].label} ${channelNoun(platform, n)}.` : null;
+}
 import { useToast } from "./Toast.jsx";
 
 const IDEAS = [
@@ -439,6 +447,7 @@ export function PlatformPreview({ record, editable = false, onRecord = null }) {
     const groups = platform === "whatsapp" ? (payload.group_ids || []).length : null;
     const notes = [];
     if (groups !== null) notes.push(`Goes to ${groups} WhatsApp group${groups === 1 ? "" : "s"}.`);
+    if (channelNote(platform, payload)) notes.push(channelNote(platform, payload));
     if (payload.video_path && payload.image_path) notes.push("The image goes out as its own post after the video.");
     const format = formatOf(platform, formats);
     let frame = `${format.width} / ${format.height}`;
@@ -567,6 +576,7 @@ export function ChannelPreview({ record, platforms, texts, rejected = {}, fallba
       const n = (payload.group_ids || []).length;
       if (n) notes.push(`Goes to ${n} WhatsApp group${n === 1 ? "" : "s"}.`);
     }
+    if (channelNote(platform, payload)) notes.push(channelNote(platform, payload));
     if (!own) notes.push(rejected[platform] ? `Not made for this channel: ${rejected[platform]}.` : "Preview only: press Make posts to create it for this channel.");
     return (
       <PreviewSlide platform={platform} frame={frame} media={media} textFirst

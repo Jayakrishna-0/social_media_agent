@@ -139,10 +139,20 @@ class PostingAgent:
         return ctx, records
 
     async def _make_all(self, ctx: UserContext, triggers: list[WorkflowTrigger]) -> None:
+        # A few at a time (FEED_PARALLEL_DRAFTS, default 2): most of a draft is waiting on the LLM and the image model,
+        # so two together take little longer than one. Each draft reserves its own angle atomically.
+        limit = asyncio.Semaphore(max(1, self.orchestrator.settings.feed_parallel_drafts))
+
+        async def one(trigger: WorkflowTrigger) -> None:
+            async with limit:
+                await self.orchestrator.execute(trigger)
+
         try:
             with as_user(ctx):
-                for trigger in triggers:  # one at a time: kind to the LLM, image and Composio limits
-                    await self.orchestrator.execute(trigger)
+                results = await asyncio.gather(*(one(t) for t in triggers), return_exceptions=True)
+            for trigger, result in zip(triggers, results):
+                if isinstance(result, BaseException):
+                    log.error("Draft %s failed: %s", trigger.execution_id, result)
         finally:
             self._making.discard(self._key(ctx))
 

@@ -1,4 +1,4 @@
-"""Connector, capability and WhatsApp group models."""
+"""Connector, capability, WhatsApp group and channel (Facebook Page / Slack channel) models."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -86,3 +86,44 @@ class GroupUpdateRequest(BaseModel):
 
     enabled: Optional[bool] = None
     selected: Optional[bool] = None
+
+
+# ---- Facebook Pages and Slack channels: places to post, found from the connected account (like WhatsApp groups)
+class DiscoveredDestination(BaseModel):
+    """One place the connected account can post to, exactly as the platform returned it (ids are never made up)."""
+
+    destination_id: str
+    name: str
+    kind: str = "channel"  # "page" (Facebook) / "channel" / "private_channel" (Slack)
+    can_post: bool = True
+    problem: Optional[str] = None  # why posting may fail, e.g. "Add the app to #general first"
+
+
+class Destination(BaseModel):
+    platform: Platform
+    destination_id: str
+    user_id: Optional[str] = None  # owner
+    brand_id: Optional[str] = None  # each brand connects its own accounts, so each has its own list
+    name: str
+    kind: str = "channel"
+    selected: bool = False
+    enabled: bool = True
+    available: bool = True  # False when the last refresh no longer returned it
+    can_post: bool = True
+    problem: Optional[str] = None
+    discovered_at: datetime = Field(default_factory=utcnow)
+    last_seen_at: datetime = Field(default_factory=utcnow)
+
+
+class DestinationDiscoveryResponse(BaseModel):
+    platform: Platform
+    supported: bool
+    destinations: list[Destination] = Field(default_factory=list)
+    message: Optional[str] = None
+
+
+class DestinationSelectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    destination_ids: list[str] = Field(min_length=1, max_length=200)
+    replace: bool = False  # True: the selection becomes exactly these

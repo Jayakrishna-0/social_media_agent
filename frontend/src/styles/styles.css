@@ -157,6 +157,8 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--p
 .pf-whatsapp { background: #1fa855; }
 .pf-instagram { background: linear-gradient(135deg, #f58529, #dd2a7b 55%, #8134af); }
 .pf-twitter { background: #111; }
+.pf-facebook { background: #0866ff; }
+.pf-slack { background: #4a154b; }
 @media (prefers-color-scheme: dark) { .pf-twitter { background: #3a3f4d; } }
 .subpanel { margin-top: 14px; padding: 14px; border-radius: 12px; background: var(--surface-2); }
 .subpanel-title { font-weight: 600; font-size: 14px; margin-bottom: 8px; }
@@ -1595,6 +1597,7 @@ html[data-theme="dark"] input::placeholder, html[data-theme="dark"] textarea::pl
 html[data-theme="dark"] .dialog::backdrop, html[data-theme="dark"] dialog::backdrop { background: rgba(0, 0, 0, .6); }
 html[data-theme="dark"] .platform-badge svg { filter: none; }
 html[data-theme="dark"] .pf-twitter svg path, html[data-theme="dark"] .platform-badge.pf-twitter svg path { fill: #fff; }
+html[data-theme="dark"] .platform-badge.pf-slack svg path { fill: #e6ebf5; }
 html[data-theme="dark"] .nav a:focus-visible { outline: 2px solid #2a3650; }
 html[data-theme="dark"] .nav-count { background: #131c2e; color: #7aa2ff; }
 html[data-theme="dark"] .account-avatar { background: #131c2e; color: #7aa2ff; }

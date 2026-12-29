@@ -17,6 +17,7 @@ class Collection(str, Enum):
     HISTORY = "posting_history"
     SCHEDULES = "schedules"
     WHATSAPP_GROUPS = "whatsapp_groups"
+    DESTINATIONS = "destinations"  # Facebook Pages and Slack channels found from the connected accounts
     CONNECTOR_STATUS = "connector_status"
     USERS = "users"
     BRANDS = "brands"  # one brand profile per user, keyed by user id

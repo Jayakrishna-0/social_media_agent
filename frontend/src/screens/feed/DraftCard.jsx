@@ -7,7 +7,9 @@ import { PLATFORMS } from "../../components/Logos.jsx";
 import { useSession } from "../../session.jsx";
 import { RECURRENCES, pillarOf, toIstInput, whenLabel } from "../../lib/format.js";
 
-const TEXT_LIMITS = { linkedin: [3000, 3000], instagram: [2200, 2200], twitter: [280, 280], whatsapp: [4096, 1024] };
+const TEXT_LIMITS = {
+  linkedin: [3000, 3000], instagram: [2200, 2200], twitter: [280, 280], whatsapp: [4096, 1024], facebook: [5000, 5000], slack: [4000, 4000],
+};
 const SUGGESTIONS = ["Make it shorter", "More casual", "More professional", "Stronger call to action", "Add a question at the end", "Fewer emojis"];
 const WHEN_MODES = [["once", "Post once"], ["repeat", "Repeat on a schedule"]];
 

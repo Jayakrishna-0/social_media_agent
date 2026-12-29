@@ -4,6 +4,7 @@ import { useToast } from "../components/Toast.jsx";
 import { WebsiteBlockedDialog } from "../components/WebsiteBlockedDialog.jsx";
 import { PLATFORMS, PlatformBadge } from "../components/Logos.jsx";
 import { DraftPreview } from "../components/Preview.jsx";
+import { CHANNEL_PLATFORMS, ChannelPicker, channelNoun } from "../components/ChannelPicker.jsx";
 import { ResultPanel, Approval } from "../components/Result.jsx";
 import { PREVIEW_ORDER, VIDEO_ASPECT_FOR, formatOf, useImageFormats } from "../lib/imageFormats.js";
 import { FREQUENCY, RUNNING, fmtDate, sleep } from "../lib/format.js";
@@ -21,6 +22,8 @@ const CHANNELS = [
   ["whatsapp", "W", "WhatsApp", "Selected groups · 1:1 image"],
   ["instagram", "IG", "Instagram", "Needs an image · 4:5"],
   ["twitter", "X", "X (Twitter)", "Short post · 16:9 image"],
+  ["facebook", "f", "Facebook", "Your Pages · 1:1 image"],
+  ["slack", "S", "Slack", "Your channels · 1:1 image"],
 ];
 
 const IMAGE_AI = [
@@ -61,7 +64,7 @@ const RATIO_ASPECT = { "9:16": "9x16", "1:1": "1x1", "16:9": "16x9" };
 
 const DEFAULTS = {
   topic: "", website: "", website_notes: "", text: "", script: "", verbatim: false,
-  platforms: { linkedin: true, whatsapp: false, instagram: false, twitter: false },
+  platforms: { linkedin: true, whatsapp: false, instagram: false, twitter: false, facebook: false, slack: false },
   image_choice: "poster", offer: "",
   video_choice: "none", video_max_seconds: "5", video_style: "social", video_sfx: false, video_voice: "Charon", media_mix: "both",
   recurrence: "daily", start_date: "", end_date: "",
@@ -199,6 +202,7 @@ export default function Create() {
   const [result, setResult] = useState(null);
   const [file, setFile] = useState(null);
   const [groups, setGroups] = useState(new Set());
+  const [channelPicks, setChannelPicks] = useState({});  // {facebook: Set of Page ids, slack: Set of channel ids}
   const [active, setActive] = useState(null);
   const alive = useRef(true);
   const fileInput = useRef(null);
@@ -280,6 +284,14 @@ export default function Create() {
     if (!platforms.length) throw new Error("Choose at least one platform.");
     platforms.forEach((p) => data.append("platforms", p));
     if (platforms.includes("whatsapp")) groups.forEach((g) => data.append("whatsapp_group_ids", g));
+    for (const p of CHANNEL_PLATFORMS) {
+      if (!platforms.includes(p)) continue;
+      const picks = channelPicks[p];
+      const name = PLATFORMS[p]?.label || p;
+      if (!picks) throw new Error(`Still loading your ${name} ${channelNoun(p)}. Try again in a moment.`);
+      if (!picks.size) throw new Error(`Choose at least one ${name} ${channelNoun(p, 1)}, or untick ${name}.`);
+      picks.forEach((id) => data.append("channel_ids", `${p}:${id}`));
+    }
 
     const choice = f.image_choice;
     if (choice === "none" && platforms.includes("instagram")) {
@@ -463,6 +475,10 @@ export default function Create() {
               ))}
             </div>
             {f.platforms.whatsapp && <WhatsappGroups selected={groups} onSelected={setGroups} />}
+            {CHANNEL_PLATFORMS.filter((p) => f.platforms[p]).map((p) => (
+              <ChannelPicker key={p} platform={p} selected={channelPicks[p]}
+                onSelected={(next) => setChannelPicks((cur) => ({ ...cur, [p]: next }))} />
+            ))}
           </div>
 
           {/* 3. Image */}

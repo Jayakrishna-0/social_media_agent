@@ -31,6 +31,13 @@ PLATFORM_IMAGE_CONFIG: dict[str, dict[str, dict]] = {
         "default": {"width": 1080, "height": 1080, "ratio": "1:1", "label": "Square post"},
         "landscape": {"width": 1600, "height": 900, "ratio": "16:9", "label": "Landscape post"},
     },
+    "facebook": {
+        "default": {"width": 1080, "height": 1080, "ratio": "1:1", "label": "Square post"},
+        "portrait": {"width": 1080, "height": 1350, "ratio": "4:5", "label": "Portrait post"},
+    },
+    "slack": {
+        "default": {"width": 1080, "height": 1080, "ratio": "1:1", "label": "Square image"},
+    },
 }
 PLATFORM_ALIASES = {"x": "twitter"}
 # Posts and schedules saved before square became the default stored "square"; it is the default now.

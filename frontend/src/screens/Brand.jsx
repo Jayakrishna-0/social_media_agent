@@ -21,6 +21,19 @@ const toForm = (p) => ({
   use: p.use_in_posts !== false,
 });
 
+const norm = (t) => String(t).toLowerCase().replace(/\W+/g, " ").trim();
+
+/** The lines of `first`, then the lines of `then` not already there (same words, case ignored), at most `max`. */
+function mergeLines(first, then, max) {
+  const seen = new Set();
+  const out = [];
+  for (const line of [...first, ...then]) {
+    const key = norm(line);
+    if (key && !seen.has(key)) { seen.add(key); out.push(line.trim()); }
+  }
+  return out.slice(0, max);
+}
+
 export default function Brand() {
   const toast = useToast();
   const confirm = useConfirm();
@@ -37,6 +50,7 @@ export default function Brand() {
   const [justSaved, setJustSaved] = useState(null);
   const [blocked, setBlocked] = useState(null); // {site}: the website refused reading, the user picks what to do
   const [fromSearch, setFromSearch] = useState(false); // the draft below came from web search results
+  const [readInfo, setReadInfo] = useState(null); // {notes, pages, dropped}: what the last reading found and left out
   const websiteRef = useRef(null);
   const formRef = useRef(null);
 
@@ -49,6 +63,7 @@ export default function Brand() {
     setWebsite("");
     setForm(toForm({ use_in_posts: true }));
     setFromSearch(false);
+    setReadInfo(null);
     setAnalyzeError("");
     setError("");
     setList(nextList);
@@ -63,6 +78,7 @@ export default function Brand() {
     setWebsite(b.website_url || "");
     setForm(toForm(b));
     setFromSearch(false);
+    setReadInfo(null);
     setAnalyzeError("");
     setError("");
     setList(nextList);
@@ -90,10 +106,17 @@ export default function Brand() {
       setFromSearch(result.source === "search");
       setAnalysis({ theme_color: result.theme_color, logo_urls: result.logo_urls });
       const draft = { ...result.draft };
+      let dropped = [];
       if (editing) {
         if (current?.use_in_posts !== undefined) draft.use_in_posts = current.use_in_posts;
         draft.avoid = form.avoid;
+        // Reading again adds to the brand: the facts already here stay, new ones from the site are added after them
+        draft.key_facts = mergeLines(splitLines(form.facts), draft.key_facts || [], 30);
+        // Themes are the new reading's (each one has facts behind it); earlier ones not kept are listed to re-add
+        const fresh = new Set((draft.content_pillars || []).map(norm));
+        dropped = splitLines(form.pillars).filter((t) => !fresh.has(norm(t)));
       }
+      setReadInfo({ notes: result.notes || [], pages: result.pages_read || [], dropped });
       setForm(toForm(draft));
       setWebsite(result.draft.website_url || site);
       toast(result.source === "search" ? "Drafted from web search results. Check every detail, then save."
@@ -202,6 +225,16 @@ export default function Brand() {
           <small>Takes about half a minute. You can edit everything before saving.</small>
         </label>
         <div className="form-error" id="brand-analyze-error" role="alert" hidden={!analyzeError}>{analyzeError}</div>
+        {readInfo && (readInfo.pages.length > 1 || readInfo.notes.length || readInfo.dropped.length) ? (
+          <div className="banner banner-info" id="brand-read-info" role="status">
+            <div>
+              {readInfo.pages.length > 1 ? <p>{`Read ${readInfo.pages.length} pages of the site: `}
+                {readInfo.pages.map((u) => { try { return new URL(u).pathname || "/"; } catch { return u; } }).join(", ")}</p> : null}
+              {readInfo.notes.length ? <ul>{readInfo.notes.map((n) => <li key={n}>{n}</li>)}</ul> : null}
+              {readInfo.dropped.length ? <p>{`Themes from before that the site no longer backs with facts (add them back if you want): ${readInfo.dropped.join("; ")}`}</p> : null}
+            </div>
+          </div>
+        ) : null}
         {fromSearch ? (
           <p className="search-draft-note" id="brand-search-note" role="status">
             Drafted from web search results, because the website blocks automated reading. Search snippets are short and

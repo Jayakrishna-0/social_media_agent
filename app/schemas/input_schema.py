@@ -17,6 +17,57 @@ class Platform(str, Enum):
     WHATSAPP = "whatsapp"
     INSTAGRAM = "instagram"
     TWITTER = "twitter"
+    FACEBOOK = "facebook"  # Facebook Pages the user manages (Meta does not let apps post into groups)
+    SLACK = "slack"  # Slack channels
+
+
+# Platforms that post into places the user picks from a list the connected account returns (like WhatsApp
+# groups): Facebook Pages and Slack channels. Their picks travel as "<platform>:<id>" in ``channel_ids``.
+CHANNEL_PLATFORMS = (Platform.FACEBOOK, Platform.SLACK)
+
+
+def channel_key(platform: "Platform | str", destination_id: str) -> str:
+    return f"{Platform(platform).value}:{destination_id}"
+
+
+def split_channel_key(key: str) -> tuple[Platform, str]:
+    """"slack:C0123" -> (Platform.SLACK, "C0123"). Raises ValueError for anything else."""
+    platform, sep, destination_id = (key or "").partition(":")
+    if not sep or not destination_id.strip():
+        raise ValueError(f"'{key}' is not '<platform>:<id>'")
+    try:
+        parsed = Platform(platform.strip().lower())
+    except ValueError as exc:
+        raise ValueError(f"'{platform}' is not a platform") from exc
+    if parsed not in CHANNEL_PLATFORMS:
+        raise ValueError(f"{parsed.value} has no channels to pick")
+    return parsed, destination_id.strip()
+
+
+def clean_channel_ids(values: list[str]) -> list[str]:
+    """Validated, de-duplicated "<platform>:<id>" keys."""
+    cleaned: list[str] = []
+    for value in values or []:
+        if not value or not value.strip():
+            continue
+        platform, destination_id = split_channel_key(value.strip())
+        if len(destination_id) > 200:
+            raise ValueError("Channel id too long")
+        cleaned.append(channel_key(platform, destination_id))
+    return list(dict.fromkeys(cleaned))
+
+
+def channels_for(platform: "Platform", keys: list[str]) -> list[str]:
+    """The destination ids picked for one platform."""
+    out = []
+    for key in keys or []:
+        try:
+            p, destination_id = split_channel_key(key)
+        except ValueError:
+            continue
+        if p == platform:
+            out.append(destination_id)
+    return out
 
 
 class InputType(str, Enum):
@@ -149,6 +200,8 @@ class PostRequest(BaseModel):
     uploaded_image: Optional[str] = Field(default=None, description="Stored upload filename (not a path)")
     platforms: list[Platform] = Field(default_factory=lambda: [Platform.LINKEDIN], min_length=1)
     whatsapp_group_ids: list[str] = Field(default_factory=list)
+    # Facebook Pages / Slack channels as "<platform>:<id>"; none for a platform = every selected, enabled one
+    channel_ids: list[str] = Field(default_factory=list)
     preferences: ContentPreferences = Field(default_factory=ContentPreferences)
     # Stop before publishing so the user can approve the post and image (one-time posts only;
     # scheduled runs always publish on their own).
@@ -175,6 +228,11 @@ class PostRequest(BaseModel):
             if len(g) > 200:
                 raise ValueError("WhatsApp group id too long")
         return list(dict.fromkeys(cleaned))
+
+    @field_validator("channel_ids")
+    @classmethod
+    def _clean_channels(cls, v: list[str]) -> list[str]:
+        return clean_channel_ids(v)
 
     @field_validator("uploaded_image")
     @classmethod

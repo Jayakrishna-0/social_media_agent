@@ -22,9 +22,16 @@ const FALLBACK_FORMATS = {
     default: { width: 1080, height: 1080, ratio: "1:1", label: "Square post" },
     landscape: { width: 1600, height: 900, ratio: "16:9", label: "Landscape post" },
   },
+  facebook: {
+    default: { width: 1080, height: 1080, ratio: "1:1", label: "Square post" },
+    portrait: { width: 1080, height: 1350, ratio: "4:5", label: "Portrait post" },
+  },
+  slack: {
+    default: { width: 1080, height: 1080, ratio: "1:1", label: "Square image" },
+  },
 };
 
-export const PREVIEW_ORDER = ["linkedin", "instagram", "twitter", "whatsapp"];
+export const PREVIEW_ORDER = ["linkedin", "instagram", "twitter", "facebook", "whatsapp", "slack"];
 export const VIDEO_ASPECT_FOR = { "16x9": "16 / 9", "9x16": "9 / 16", "1x1": "1 / 1" };
 
 let IMAGE_FORMATS = FALLBACK_FORMATS;

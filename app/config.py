@@ -212,6 +212,20 @@ class Settings(BaseSettings):
     twitter_media_status_action: str = "TWITTER_GET_MEDIA_UPLOAD_STATUS"
     video_processing_timeout_seconds: float = 300.0  # wait for LinkedIn/X/Instagram to finish processing a video
     twitter_max_chars: int = 280  # weighted length; raise for X Premium accounts
+    # Facebook Pages (Meta does not let apps post into groups). Composio-managed login. Verified against the
+    # live Composio schemas (facebook 20261211_01).
+    facebook_connected_account_id: Optional[str] = None
+    facebook_auth_config_id: Optional[str] = None
+    facebook_list_pages_action: str = "FACEBOOK_LIST_MANAGED_PAGES"
+    facebook_post_action: str = "FACEBOOK_CREATE_POST"
+    facebook_photo_action: str = "FACEBOOK_CREATE_PHOTO_POST"
+    # Slack channels. Composio-managed login. Verified against the live Composio schemas (slack 20261211_01).
+    slack_connected_account_id: Optional[str] = None
+    slack_auth_config_id: Optional[str] = None
+    slack_list_channels_action: str = "SLACK_LIST_CONVERSATIONS"
+    slack_post_action: str = "SLACK_SEND_MESSAGE"
+    slack_post_action_fallback: str = "SLACK_CHAT_POST_MESSAGE"  # used when the first is not offered
+    slack_upload_action: str = "SLACK_UPLOAD_OR_CREATE_A_FILE_IN_SLACK"
     # Base URL under which generated_images/ and uploads/ are publicly reachable (needed
     # for WhatsApp media sends that only accept a public link).
     public_media_base_url: Optional[str] = None
@@ -223,12 +237,14 @@ class Settings(BaseSettings):
     scheduler_overlap_wait_seconds: int = 1800
 
     # --- Reliability -------------------------------------------------------
-    retry_max_attempts: int = 3
+    retry_max_attempts: int = 2
     retry_base_delay_seconds: float = 1.0
     retry_max_delay_seconds: float = 30.0
     content_similarity_threshold: float = 0.55
     angle_similarity_threshold: float = 0.6
     max_content_regenerations: int = 2
+    # Feed: how many drafts are made at the same time (1 = one after another). Same tokens, shorter wait.
+    feed_parallel_drafts: int = Field(default=2, ge=1, le=4)
     history_lookback: int = 30
 
     # --- Uploads -----------------------------------------------------------

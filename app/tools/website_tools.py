@@ -29,7 +29,8 @@ if TYPE_CHECKING:
 log = get_logger(__name__)
 
 MAX_PAGE_BYTES = 2 * 1024 * 1024
-MAX_TEXT_CHARS = 8000
+MAX_TEXT_CHARS = 8000  # per page
+MAX_LINKS = 400
 USER_AGENT = "social-media-agent/1.0 (+website summary for a social post)"
 _URL_RE = re.compile(r"https?://[^\s<>\"')\]]+", re.I)
 _DOMAIN_RE = re.compile(r"^(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:/\S*)?$", re.I)
@@ -61,6 +62,8 @@ class WebsiteContent(BaseModel):
     text: str = ""
     theme_color: Optional[str] = None  # brand colour from <meta name="theme-color">, validated hex
     logo_urls: list[str] = []  # best first: <img> logos, apple-touch-icon, then larger icons (no SVG)
+    links: list[dict[str, str]] = []  # same-site links found on the page: {"url", "text"} (not shown to the LLM)
+    pages: list[str] = []  # every page read for this content (read_site): the home page first
 
     @property
     def name(self) -> str:
@@ -107,6 +110,8 @@ class _PageParser(HTMLParser):
         self.logo_imgs: list[tuple[str, str, bool]] = []  # (src, marker text, inside <header>/<nav>)
         self.icons: list[tuple[int, str]] = []  # (score, href); higher is better
         self._brand_area = 0  # depth inside <header>/<nav>, where a site's own logo lives
+        self.links: list[tuple[str, str]] = []  # (href, link text): menus and footers included, to find key pages
+        self._link: Optional[list] = None  # [href, [text parts]] of the <a> being read
 
     def _collect_logo(self, tag: str, attrs: dict[str, str]) -> None:
         if tag == "img":
@@ -128,6 +133,8 @@ class _PageParser(HTMLParser):
         attrs = {k.lower(): (v or "") for k, v in attrs}
         if tag in ("header", "nav"):
             self._brand_area += 1
+        if tag == "a" and attrs.get("href") and len(self.links) < MAX_LINKS:
+            self._link = [attrs["href"], [attrs.get("aria-label", "") or attrs.get("title", "")]]
         self._collect_logo(tag, attrs)
         if tag == "meta":
             key = (attrs.get("property") or attrs.get("name") or "").lower()
@@ -141,6 +148,9 @@ class _PageParser(HTMLParser):
             self._parts.append("\n")
 
     def handle_endtag(self, tag: str) -> None:
+        if tag == "a" and self._link is not None:
+            self.links.append((self._link[0], " ".join(" ".join(self._link[1]).split())[:120]))
+            self._link = None
         if tag in ("header", "nav") and self._brand_area:
             self._brand_area -= 1
         if tag == "title":
@@ -151,6 +161,8 @@ class _PageParser(HTMLParser):
             self._parts.append("\n")
 
     def handle_data(self, data: str) -> None:
+        if self._link is not None:
+            self._link[1].append(data)
         if self._in_title:
             self.title += data
         elif not self._skip_depth:
@@ -205,7 +217,15 @@ def parse_html(url: str, html: str) -> WebsiteContent:
         absolute = urljoin(url, ref.strip())
         if absolute.startswith("https://") and not urlparse(absolute).path.lower().endswith(".svg") and absolute not in logos:
             logos.append(absolute)
+    links: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for href, text in parser.links:
+        absolute = urljoin(url, href.strip()).split("#", 1)[0]
+        if absolute.startswith(("http://", "https://")) and absolute not in seen:
+            seen.add(absolute)
+            links.append({"url": absolute, "text": text})
     return WebsiteContent(
+        links=links,
         theme_color=color.lower() if _HEX_COLOR_RE.match(color) else None,
         logo_urls=logos[:5],
         url=url,
@@ -259,6 +279,109 @@ async def fetch_website(url: str, timeout: float = 20.0, max_redirects: int = 4)
             log.info("Read website %s (%d chars of text)", current, len(page.text))
             return page
     raise WebsiteError("Website redirected too many times")
+
+
+# ---------------------------------------------------------------------------------------------
+# Reading a whole site: the home page plus the pages that say the most about the business
+# ---------------------------------------------------------------------------------------------
+# Words in a link (its path or its text) that point to a page worth reading, with how much it is worth.
+_KEY_PAGES: list[tuple[int, tuple[str, ...]]] = [
+    (10, ("customer", "case-stud", "case stud", "success-stor", "stories", "testimonial", "reviews")),
+    (9, ("feature", "product", "platform", "how-it-works", "how it works", "solution")),
+    (8, ("pricing", "plans")),
+    (8, ("about", "company", "who-we-are", "our-story")),
+    (7, ("use-case", "use case", "industr", "teams", "for-")),
+    (7, ("integration", "connector", "apps", "partners")),
+    (6, ("security", "trust", "compliance")),
+    (5, ("faq", "why-", "benefit", "services", "menu", "courses", "programs", "collection", "shop")),
+]
+# Never worth reading for facts about the business (or not readable without an account).
+_SKIP_PAGES = ("login", "log-in", "signin", "sign-in", "signup", "sign-up", "register", "account", "cart", "checkout",
+               "demo", "book-a-call", "schedule-a-call", "get-started",
+               "career", "jobs", "privacy", "terms", "cookie", "legal", "gdpr-request", "contact", "support/ticket",
+               "status.", "/tag/", "/author/", "/page/", "wp-admin", "unsubscribe", "javascript:", "mailto:", "tel:")
+_FILE_EXT = (".pdf", ".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".zip", ".mp4", ".mp3", ".xml", ".json", ".css", ".js")
+MAX_SITE_CHARS = 30000  # all pages together
+SITE_PAGE_CHARS = 6000  # per extra page
+
+
+def _site_host(url: str) -> str:
+    return (urlparse(url).hostname or "").lower().removeprefix("www.")
+
+
+def pick_key_pages(page: WebsiteContent, limit: int = 5) -> list[str]:
+    """The site's own pages most likely to hold facts about the business (about, product, customers, pricing...).
+
+    Pages named after the brand ("/acme-agents") are its product pages. One page per section of the site comes
+    first ("/teams/sales" and "/teams/hr" are one section), then the rest, so the reading covers the whole business.
+    Other pages the home page links to are kept as a fallback.
+    """
+    host = _site_host(page.url)
+    home = page.url.rstrip("/")
+    brand = brand_tokens(page.url, page.site_name)
+    scored: dict[str, int] = {}
+    for link in page.links:
+        url = link["url"]
+        parsed = urlparse(url)
+        low_path = parsed.path.lower()
+        if _site_host(url) != host or url.rstrip("/") == home or low_path.endswith(_FILE_EXT):
+            continue
+        if parsed.query or low_path.strip("/").count("/") > 2:  # filtered lists and deep blog posts say little
+            continue
+        words = f"{low_path} {link.get('text', '').lower()}"
+        if any(skip in words for skip in _SKIP_PAGES):
+            continue
+        score = max((weight for weight, keys in _KEY_PAGES if any(k in words for k in keys)), default=0)
+        if not score and any(t in low_path for t in brand):
+            score = 9  # "/fyndo-agents", "/acme-search": the brand's own product pages
+        score = (score or 2) - low_path.strip("/").count("/")  # shallower pages first
+        key = url.rstrip("/")
+        scored[key] = max(scored.get(key, 0), score)
+    ranked = [url for url, _ in sorted(scored.items(), key=lambda kv: -kv[1])]
+    section = lambda u: (urlparse(u).path.strip("/").split("/") or [""])[0]  # noqa: E731
+    first, rest, seen = [], [], set()
+    for url in ranked:
+        (rest if section(url) in seen else first).append(url)
+        seen.add(section(url))
+    return (first + rest)[:limit]
+
+
+async def read_site(url: str, max_pages: int = 6, total_timeout: float = 35.0) -> WebsiteContent:
+    """Read the home page, then (at the same time) the site's key pages: about, product, customers, pricing, security...
+
+    Returns one WebsiteContent: the home page's name, colour and logos, and the text of every page read, each
+    under a "--- Page: <title> (<url>) ---" line. Extra pages that fail or are slow are simply left out.
+    """
+    home = await fetch_website(url)
+    extra = pick_key_pages(home, max(0, max_pages - 1))
+    if not extra:
+        return home.model_copy(update={"pages": [home.url]})
+    limit = asyncio.Semaphore(3)
+
+    async def one(link: str) -> Optional[WebsiteContent]:
+        async with limit:
+            try:
+                return await fetch_website(link, timeout=15.0)
+            except Exception as exc:
+                log.info("Skipped %s while reading the site: %s", link, exc.__class__.__name__)
+                return None
+
+    tasks = [asyncio.create_task(one(link)) for link in extra]
+    done, pending = await asyncio.wait(tasks, timeout=total_timeout)
+    for task in pending:
+        task.cancel()
+    pages = [t.result() for t in tasks if t in done and not t.cancelled() and t.result() is not None]
+    pages = [p for p in pages if _site_host(p.url) == _site_host(home.url)]  # a redirect off the site is not the site
+    parts = [home.text]
+    used = len(home.text)
+    for p in pages:
+        if not p.text or used >= MAX_SITE_CHARS:
+            continue
+        section = f"--- Page: {p.title or urlparse(p.url).path} ({p.url}) ---\n{p.text[:SITE_PAGE_CHARS]}"
+        parts.append(section[: MAX_SITE_CHARS - used])
+        used += len(parts[-1])
+    log.info("Read %s and %d more page(s) of the site (%d chars)", home.url, len(pages), used)
+    return home.model_copy(update={"text": "\n\n".join(parts), "pages": [home.url, *[p.url for p in pages]]})
 
 
 MAX_LOGO_BYTES = 2 * 1024 * 1024

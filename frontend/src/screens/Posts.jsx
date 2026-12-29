@@ -110,6 +110,8 @@ export default function Posts() {
                 <option value="linkedin">LinkedIn</option>
                 <option value="whatsapp">WhatsApp</option>
                 <option value="instagram">Instagram</option>
+                <option value="facebook">Facebook</option>
+                <option value="slack">Slack</option>
                 <option value="twitter">X (Twitter)</option>
               </select></label>
             <label className="filter-field"><span>Status</span>

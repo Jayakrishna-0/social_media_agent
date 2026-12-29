@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.agents.orchestrator import ApprovalError
-from app.api import agent, auth, brand, connectors, health, media, posts, schedules, topics, whatsapp
+from app.api import agent, auth, brand, channels, connectors, health, media, posts, schedules, topics, whatsapp
 from app.auth.context import NoUserContextError
 from app.config import Settings, get_settings
 from app.dependencies import BRAND_HEADER, CSRF_HEADER, HTTP_422, AppContainer, build_container, get_current_user
@@ -125,7 +125,7 @@ def create_app(settings: Optional[Settings] = None, container: Optional[AppConta
     secured = [Depends(get_current_user)]
     app.include_router(health.router)
     app.include_router(auth.router)
-    for module in (posts, schedules, topics, whatsapp, connectors, media, brand, agent):
+    for module in (posts, schedules, topics, whatsapp, channels, connectors, media, brand, agent):
         app.include_router(module.router, dependencies=secured)
     mount_ui(app)
     return app

@@ -10,15 +10,17 @@ from typing import Callable, Optional
 from pydantic import BaseModel, Field
 
 from app.agents.base import SocialAgent
-from app.schemas.input_schema import ContentPreferences, Platform
+from app.schemas.input_schema import ContentPreferences, Platform, channels_for
 from app.schemas.post_schema import (
     CaptionSet,
     CondensedText,
+    FacebookPayload,
     FormattedPayloads,
     ImageResult,
     ImageStatus,
     InstagramPayload,
     LinkedInPayload,
+    SlackPayload,
     TwitterPayload,
     VideoResult,
     VideoStatus,
@@ -26,6 +28,7 @@ from app.schemas.post_schema import (
 )
 from app.tools.formatter_tools import (
     _URL_RE,
+    FACEBOOK_MAX_HASHTAGS,
     INSTAGRAM_MAX_HASHTAGS,
     PLATFORM_RULES,
     TWITTER_MAX_HASHTAGS,
@@ -62,6 +65,7 @@ class FormatInput(BaseModel):
     video: Optional[VideoResult] = None
     platforms: list[Platform]
     whatsapp_group_ids: list[str] = Field(default_factory=list)
+    channel_ids: list[str] = Field(default_factory=list)  # Facebook Pages / Slack channels, "<platform>:<id>"
     preferences: ContentPreferences = Field(default_factory=ContentPreferences)
 
 
@@ -211,4 +215,42 @@ class PostFormatterAgent(SocialAgent):
                     short = image_post_text(body.split("\n\n" + link)[0] if link else body, [], limit - reserved, measure=twitter_length)
                     second = compose(f"{short}\n\n{link}" if link else short, tw_tags)
                 result.twitter = TwitterPayload(text=compose(body, tw_tags), image_path=image_path, video_path=video_path, image_text=second)
+
+        if Platform.FACEBOOK in data.platforms:
+            # A Page post: the friendly photo-style caption (written for Instagram and Facebook), a few hashtags
+            rules = PLATFORM_RULES[Platform.FACEBOOK]
+            image_path, img_warning = self.prepare_image(data.image, Platform.FACEBOOK)
+            fb_tags = hashtags[:FACEBOOK_MAX_HASHTAGS]
+            tags = " ".join(fb_tags)
+            body = normalize_whitespace(strip_markdown(data.captions.instagram_caption or data.captions.linkedin_caption))
+            body, note = await self._fit(body, rules.max_text_chars - (len(tags) + 2 if tags else 0))
+            for w in (note, img_warning):
+                if w:
+                    result.warnings.append(f"facebook: {w}" if not w.startswith("facebook") else w)
+            if not body.strip():
+                result.rejected[Platform.FACEBOOK.value] = "Empty Facebook text"
+            elif img_warning and not image_path and not data.preferences.allow_post_without_image:
+                result.rejected[Platform.FACEBOOK.value] = "Image required by preferences but invalid for Facebook"
+            else:
+                result.facebook = FacebookPayload(
+                    text=compose(body, fb_tags), image_path=image_path, video_path=video_path,
+                    channel_ids=channels_for(Platform.FACEBOOK, data.channel_ids),
+                )
+
+        if Platform.SLACK in data.platforms:
+            # A team message: the short chat-style text, as plain text (Slack shows WhatsApp-style *bold* oddly)
+            rules = PLATFORM_RULES[Platform.SLACK]
+            image_path, img_warning = self.prepare_image(data.image, Platform.SLACK)
+            body = normalize_whitespace(strip_markdown(data.captions.whatsapp_message or data.captions.linkedin_caption))
+            body, note = await self._fit(body, rules.max_text_chars)
+            for w in (note, img_warning):
+                if w:
+                    result.warnings.append(f"slack: {w}" if not w.startswith("slack") else w)
+            if not body.strip():
+                result.rejected[Platform.SLACK.value] = "Empty Slack message"
+            elif img_warning and not image_path and not data.preferences.allow_post_without_image:
+                result.rejected[Platform.SLACK.value] = "Image required by preferences but invalid for Slack"
+            else:
+                result.slack = SlackPayload(text=body, image_path=image_path, video_path=video_path,
+                                            channel_ids=channels_for(Platform.SLACK, data.channel_ids))
         return result

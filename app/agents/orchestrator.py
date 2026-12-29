@@ -28,8 +28,9 @@ from app.agents.poster_agent import PosterAgent, PosterInput
 from app.agents.topic_selector import AngleExhaustedError, TopicSelectionInput, TopicSelectorAgent
 from app.agents.video_generator import VideoGeneratorAgent, VideoInput
 from app.agents.web_search_agent import ResearchInput, WebSearchAgent
+from app.integrations.destination_manager import DestinationManager
 from app.integrations.whatsapp_group_manager import WhatsAppGroupManager
-from app.schemas.input_schema import ImageMode, InputType, Platform
+from app.schemas.input_schema import CHANNEL_PLATFORMS, ImageMode, InputType, Platform, channel_key, channels_for
 from app.schemas.post_schema import (
     CaptionSet,
     FeedState,
@@ -71,7 +72,7 @@ from app.utils.image_models import ImageChoiceError, normalize_selection
 from app.utils.aspects import UnknownImageFormatError, normalize_formats, normalize_platform, sizes_for
 from app.utils.file_handler import UnsafePathError, resolve_media
 from app.utils.logger import execution_id_var, get_logger
-from app.tools.website_tools import WebsiteContent, fetch_website, find_url, is_blocked, locate_website, read_from_search
+from app.tools.website_tools import WebsiteContent, find_url, is_blocked, locate_website, read_from_search, read_site
 from app.tools.formatter_tools import PLATFORM_RULES, twitter_length
 from app.utils.retry_handler import PermanentError, retry_async
 from app.utils.token_usage import Usage, UsageTracker, usage_tracker_var
@@ -97,6 +98,21 @@ class ApprovalError(PermanentError):
 
 class VideoRequestError(ApprovalError):
     """A "Generate video" request that cannot start now (answered with 409)."""
+
+
+def _similar_post_hint(records: list, matched_id: Optional[str]) -> str:
+    """Show the writer the earlier post its draft resembled, so the retry steers away from it instead of guessing
+    (each retry is a full writer call; a blind retry usually lands on the same post again)."""
+    match = next((r for r in records if getattr(r, "execution_id", None) == matched_id), None)
+    if match is None:
+        return ""
+    body = " ".join((match.generated_content or "").split())[:400]
+    parts = [f'\nThe earlier post it resembled: headline "{match.content_headline or ""}"; angle "{match.content_angle or ""}"; '
+             f'opening: "{body}".',
+             "Do not reuse its hook, its main claim, its examples or its order. Lead with a different fact or benefit "
+             "(from the brand's facts or the research) that the earlier post did not focus on, and use a different format "
+             "(e.g. a question, a short how-to, a before/after, a list)."]
+    return " ".join(parts)
 
 
 class OrchestratorAgent(SocialAgent):
@@ -128,9 +144,11 @@ class OrchestratorAgent(SocialAgent):
         video_generator: Optional[VideoGeneratorAgent] = None,
         brands: Optional[BrandStore] = None,
         idea_suggester: Optional[IdeaSuggesterAgent] = None,
+        destinations: Optional[DestinationManager] = None,
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
+        self.destinations = destinations  # Facebook Pages and Slack channels
         self.idea_suggester = idea_suggester
         self.brands = brands  # the user's saved brand profile is used in every post when present
         self.history = history
@@ -180,6 +198,7 @@ class OrchestratorAgent(SocialAgent):
             uploaded_image=req.uploaded_image,
             platforms=list(req.platforms),
             whatsapp_group_ids=list(req.whatsapp_group_ids),
+            channel_ids=list(req.channel_ids),
             preferences=req.preferences,
             scheduled_time=trigger.scheduled_time,
             request_snapshot=req.model_dump(mode="json"),
@@ -311,7 +330,8 @@ class OrchestratorAgent(SocialAgent):
             record.warnings.append(
                 "The website blocks automated reading, so this post was written from web search results about it. Check the facts.")
         else:
-            page = await retry_async(lambda: fetch_website(url), self.policy, label="website fetch")
+            # the home page and the site's key pages (about, product, customers, pricing...), so the post has facts
+            page = await retry_async(lambda: read_site(url, max_pages=5), self.policy, label="website fetch")
             await self._remember_page(page)  # only the site's own pages are kept as its passages
         record.website_url = page.url
         record.website_title = page.name
@@ -332,13 +352,13 @@ class OrchestratorAgent(SocialAgent):
             return None
         if self.semantic is not None and self.semantic.enabled:
             try:
-                passages = await self.semantic.relevant_passages(page.url, f"{topic}. {angle}", 2500)
+                passages = await self.semantic.relevant_passages(page.url, f"{topic}. {angle}", 4000)
             except Exception as exc:
                 log.warning("Could not pick passages of %s: %s", page.url, exc)
                 passages = None
             if passages:
-                return page.model_copy(update={"text": passages}).digest(2500)
-        return page.digest(2500)
+                return page.model_copy(update={"text": passages}).digest(4000)
+        return page.digest(5000)
 
     async def _analyse(self, record: ExecutionRecord, trigger: WorkflowTrigger) -> tuple[str, bool, Optional[WebsiteContent]]:
         req = trigger.request
@@ -525,7 +545,7 @@ class OrchestratorAgent(SocialAgent):
             feedback = (
                 f"The draft was too similar to a previous post ({dup.reason}). Write a substantially different post: "
                 "different hook, structure, examples and wording."
-            )
+            ) + _similar_post_hint(context.records, dup.matched_id)
             log.info("Content too similar to %s (%.2f); regenerating", dup.matched_id, dup.max_similarity)
         else:
             raise DuplicateContentError("Could not generate content that is sufficiently different from previous posts")
@@ -539,6 +559,19 @@ class OrchestratorAgent(SocialAgent):
         if trigger.request.whatsapp_group_ids:
             return list(trigger.request.whatsapp_group_ids)
         return [g.group_id for g in await self.group_manager.list_selected() if g.enabled]
+
+    async def _resolve_channel_ids(self, trigger: WorkflowTrigger) -> list[str]:
+        """Facebook Pages / Slack channels this post goes to: the ones picked, else every selected, enabled one."""
+        req = trigger.request
+        keys: list[str] = []
+        for platform in CHANNEL_PLATFORMS:
+            if platform not in req.platforms:
+                continue
+            picked = channels_for(platform, req.channel_ids)
+            if not picked and self.destinations is not None:
+                picked = await self.destinations.default_ids(platform)
+            keys += [channel_key(platform, d) for d in picked]
+        return keys
 
     async def _run(self, record: ExecutionRecord, trigger: WorkflowTrigger) -> ExecutionRecord:
         req = trigger.request
@@ -629,6 +662,7 @@ class OrchestratorAgent(SocialAgent):
 
         group_ids = await self._resolve_group_ids(trigger)
         record.whatsapp_group_ids = group_ids
+        record.channel_ids = await self._resolve_channel_ids(trigger)
 
         async with self._step(record, "formatting"):
             payloads = await self.post_formatter.run(
@@ -638,6 +672,7 @@ class OrchestratorAgent(SocialAgent):
                     video=video,
                     platforms=req.platforms,
                     whatsapp_group_ids=group_ids,
+                    channel_ids=record.channel_ids,
                     preferences=req.preferences,
                 )
             )
@@ -755,7 +790,7 @@ class OrchestratorAgent(SocialAgent):
                     return
                 if r.status == ExecutionStatus.AWAITING_APPROVAL and r.pending_payloads is not None:
                     p = r.pending_payloads  # goes out with the post when it is approved
-                    for payload in (p.linkedin, p.whatsapp, p.instagram, p.twitter):
+                    for payload in (p.linkedin, p.whatsapp, p.instagram, p.twitter, p.facebook, p.slack):
                         if payload is not None:
                             payload.video_path = video.path
                 else:
@@ -806,7 +841,7 @@ class OrchestratorAgent(SocialAgent):
         from_search = bool((record.request_snapshot or {}).get("website_from_search"))
         try:
             if not from_search:
-                return await retry_async(lambda: fetch_website(record.website_url), self.policy, label="website fetch")
+                return await retry_async(lambda: read_site(record.website_url, max_pages=5), self.policy, label="website fetch")
         except Exception as exc:
             if not is_blocked(exc):
                 log.warning("Could not re-read %s for the rewrite: %s", record.website_url, exc)
@@ -1007,6 +1042,7 @@ class OrchestratorAgent(SocialAgent):
                     video=video,
                     platforms=list(record.platforms),
                     whatsapp_group_ids=list(record.whatsapp_group_ids),
+                    channel_ids=list(record.channel_ids),
                     preferences=prefs,
                 )
             )
@@ -1258,9 +1294,9 @@ class OrchestratorAgent(SocialAgent):
         # Ideas are asked for on the Create screen, which works from the user's own input only: no saved brand intake.
         if req.website:  # understand the product first: read its website
             url = find_url(req.website) or await locate_website(req.website, self.web_search.provider)
-            page = await retry_async(lambda: fetch_website(url), self.policy, label="website fetch")
+            page = await retry_async(lambda: read_site(url, max_pages=4), self.policy, label="website fetch")
             await self._remember_page(page)
-            req = req.model_copy(update={"context": page.digest(3500), "product": req.product or page.name})
+            req = req.model_copy(update={"context": page.digest(5000), "product": req.product or page.name})
         elif req.text and req.text.strip():
             req = req.model_copy(update={"context": req.text.strip()[:3500]})
         ideas = await self.idea_suggester.run(req)
@@ -1347,7 +1383,8 @@ class OrchestratorAgent(SocialAgent):
     async def _format(self, record: ExecutionRecord, captions: CaptionSet, image, video) -> FormattedPayloads:
         return await self.post_formatter.run(FormatInput(
             captions=captions, image=image, video=video, platforms=list(record.platforms),
-            whatsapp_group_ids=list(record.whatsapp_group_ids), preferences=record.preferences,
+            whatsapp_group_ids=list(record.whatsapp_group_ids), channel_ids=list(record.channel_ids),
+            preferences=record.preferences,
         ))
 
     async def regenerate_text(self, execution_id: str, suggestion: Optional[str] = None) -> ExecutionRecord:
@@ -1411,7 +1448,7 @@ class OrchestratorAgent(SocialAgent):
         def apply(r: ExecutionRecord) -> None:
             r.image_path, r.image_concept, r.image_status = image.path, image.concept, image.status
             r.warnings.extend(image.warnings)
-            for name in ("linkedin", "whatsapp", "instagram", "twitter"):
+            for name in ("linkedin", "whatsapp", "instagram", "twitter", "facebook", "slack"):
                 old, new = getattr(r.pending_payloads, name), getattr(fresh, name)
                 if old is not None and new is not None:
                     old.image_path = new.image_path  # keep the (possibly edited) text, swap the picture
@@ -1466,7 +1503,8 @@ class OrchestratorAgent(SocialAgent):
     ) -> ExecutionRecord:
         async with self._step(record, "publishing"):
             results = await self.poster.run(
-                PosterInput(execution_id=record.execution_id, payloads=payloads, platforms=platforms, whatsapp_group_ids=group_ids)
+                PosterInput(execution_id=record.execution_id, payloads=payloads, platforms=platforms,
+                            whatsapp_group_ids=group_ids, channel_ids=list(record.channel_ids))
             )
             # Destination results were persisted atomically by the publishing service; reload them.
             stored = await self.history.require(record.execution_id)

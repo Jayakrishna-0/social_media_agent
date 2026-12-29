@@ -93,6 +93,7 @@ class ScheduledJobRunner:
             uploaded_image=schedule.uploaded_image if reuse_upload else None,
             platforms=schedule.platforms,
             whatsapp_group_ids=schedule.whatsapp_group_ids,
+            channel_ids=schedule.channel_ids,
             preferences=prefs,
         )
         trigger = WorkflowTrigger(

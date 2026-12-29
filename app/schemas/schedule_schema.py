@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.schemas.input_schema import ContentPreferences, InputType, Platform
+from app.schemas.input_schema import ContentPreferences, InputType, Platform, clean_channel_ids
 from app.schemas.post_schema import ExecutionStatus, utcnow
 
 _TIME_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
@@ -129,7 +129,13 @@ class ScheduleConfigInput(BaseModel):
     timezone: Optional[str] = None
     platforms: Optional[list[Platform]] = None
     whatsapp_group_ids: Optional[list[str]] = None
+    channel_ids: Optional[list[str]] = None  # Facebook Pages / Slack channels, "<platform>:<id>"
     preferences: Optional[ContentPreferences] = None
+
+    @field_validator("channel_ids")
+    @classmethod
+    def _channels(cls, v: Optional[list[str]]) -> Optional[list[str]]:
+        return None if v is None else clean_channel_ids(v)
 
     @field_validator("times")
     @classmethod
@@ -200,7 +206,13 @@ class ScheduleUpdateRequest(BaseModel):
     whatsapp_group_ids: Optional[list[str]] = None
     add_whatsapp_group_ids: list[str] = Field(default_factory=list)
     remove_whatsapp_group_ids: list[str] = Field(default_factory=list)
+    channel_ids: Optional[list[str]] = None  # replaces the schedule's Facebook Pages / Slack channels
     preferences: Optional[ContentPreferences] = None
+
+    @field_validator("channel_ids")
+    @classmethod
+    def _channels(cls, v: Optional[list[str]]) -> Optional[list[str]]:
+        return None if v is None else clean_channel_ids(v)
 
     @field_validator("times")
     @classmethod
@@ -254,6 +266,7 @@ class ScheduleRecord(BaseModel):
     end_at: Optional[datetime] = None
     platforms: list[Platform]
     whatsapp_group_ids: list[str] = Field(default_factory=list)
+    channel_ids: list[str] = Field(default_factory=list)  # Facebook Pages / Slack channels, "<platform>:<id>"
     preferences: ContentPreferences = Field(default_factory=ContentPreferences)
     status: ScheduleStatus = ScheduleStatus.ACTIVE
     created_at: datetime = Field(default_factory=utcnow)

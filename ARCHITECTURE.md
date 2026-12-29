@@ -66,6 +66,7 @@ social_media_agent/
 │   │   ├── schedules.py     CRUD, pause/resume, executions, upcoming runs
 │   │   ├── topics.py        Topic registry
 │   │   ├── whatsapp.py      WhatsApp group discovery and selection
+│   │   ├── channels.py      Facebook Page / Slack channel discovery and selection (/api/channels/{platform})
 │   │   ├── connectors.py    Which platforms are connected (never returns tokens)
 │   │   ├── media.py         Serves generated/uploaded images to the UI (API key required)
 │   │   └── health.py        /health and /health/ready
@@ -95,7 +96,9 @@ social_media_agent/
 │   │   ├── base_connector.py    The connector contract every platform implements
 │   │   ├── linkedin_connector.py, whatsapp_connector.py,
 │   │   ├── instagram_connector.py, twitter_connector.py
+│   │   ├── facebook_connector.py, slack_connector.py   (on channel_connector.py: picked Pages / channels)
 │   │   ├── whatsapp_group_manager.py
+│   │   ├── destination_manager.py   Facebook Pages and Slack channels: found, chosen, checked (like WhatsApp groups)
 │   │   └── mock_connector.py    In-memory connectors that never publish anything
 │   │
 │   ├── scheduler/
@@ -223,6 +226,12 @@ There are no fixed reference layouts. `PLANNER_RULES` are a structured creative 
   - **Instagram:** create a media container, then publish it.
   - **X:** upload the media, then create the post.
   - **WhatsApp:** only the groups selected in `data/whatsapp_groups.json` are used.
+  - **Facebook and Slack:** the user presses "Find Pages" / "Find channels" in Connections; the connector lists what
+    the account can post to (`FACEBOOK_LIST_MANAGED_PAGES`, `SLACK_LIST_CONVERSATIONS`) and `DestinationManager`
+    saves it per user and brand (`destinations` table). Ticked, turned-on places receive posts, one post each.
+    A post or schedule can pick some of them (`channel_ids`: `"slack:C0123"`, `"facebook:<page id>"`); with no
+    pick it goes to all of them. Facebook groups are not offered: Meta does not let apps post into groups.
+    Facebook posts use the photo-style caption; Slack posts use the chat-style text as plain text.
 - `connect_apps.py` runs once, outside the API, to link accounts. The API never handles OAuth tokens.
 
 ---
@@ -262,7 +271,7 @@ There are no fixed reference layouts. `PLANNER_RULES` are a structured creative 
 | **Duplicates** | The text is fingerprinted and compared with recent posts. The writer is asked to rewrite if the post is too similar. |
 | **Cost** | Token use is counted per agent and per execution (`token_usage.py`). Website and research text are trimmed before reaching the LLM. The image model is `gpt-image-2` (`IMAGE_MODEL`; `gpt-image-1-mini` is the cheaper option), and `IMAGE_QUALITY` can be lowered. |
 | **Time** | All user-facing scheduling is in IST (`Asia/Kolkata`). |
-| **Publishing** | Posts go only to the platforms or groups the user selected. Mocks are used for tests and dry runs. |
+| **Publishing** | Posts go only to the platforms, WhatsApp groups, Facebook Pages and Slack channels the user selected. Mocks are used for tests and dry runs. |
 
 ---
 
@@ -270,7 +279,7 @@ There are no fixed reference layouts. `PLANNER_RULES` are a structured creative 
 
 | You want to… | Edit |
 |---|---|
-| Add a social platform | New connector in `app/integrations/`, an enum value in `Platform`, a payload model in `post_schema.py`, a branch in `post_formatter.py`, wiring in `dependencies.py` |
+| Add a social platform | New connector in `app/integrations/`, an enum value in `Platform`, a payload model in `post_schema.py`, a branch in `post_formatter.py`, wiring in `dependencies.py`. A platform with a list to pick from (like Slack) subclasses `ComposioChannelConnector` and is added to `CHANNEL_PLATFORMS` |
 | Change the image look | `PLANNER_RULES` and `DESIGN_RULES` at the top of `app/agents/image_generator.py` |
 | Change writing tone or style | `content_writer.py` (`PROMOTIONAL_STYLE` / `INFORMATIVE_STYLE`) |
 | Change caption or hashtag rules | `caption_generator.py`, `caption_tools.py` |

@@ -24,7 +24,14 @@ PLATFORM_RULES = {
     Platform.INSTAGRAM: PlatformRules(2200, 2200, frozenset({"image/jpeg"}), 8 * 1024 * 1024),
     # X: 280 weighted chars on basic accounts (TWITTER_MAX_CHARS); TWITTER_UPLOAD_MEDIA takes images under ~5 MB.
     Platform.TWITTER: PlatformRules(280, 280, frozenset({"image/jpeg", "image/png"}), 5 * 1024 * 1024),
+    # Facebook Page posts allow ~63,000 characters; a Page post reads best far shorter, so keep a sane cap.
+    # Photos: JPEG/PNG, well under Facebook's 10 MB limit.
+    Platform.FACEBOOK: PlatformRules(5000, 5000, frozenset({"image/jpeg", "image/png"}), 8 * 1024 * 1024),
+    # Slack: messages are cut off past 40,000 characters and Slack advises staying under 4,000.
+    Platform.SLACK: PlatformRules(4000, 4000, frozenset({"image/jpeg", "image/png"}), 10 * 1024 * 1024),
 }
+
+FACEBOOK_MAX_HASHTAGS = 5
 
 INSTAGRAM_MAX_HASHTAGS = 30
 TWITTER_MAX_HASHTAGS = 2

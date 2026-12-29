@@ -29,14 +29,19 @@ from app.auth.users import SessionSigner, UserStore, load_session_secret
 from app.config import Settings
 from app.integrations.base_connector import BaseConnector, GroupCapableConnector
 from app.integrations.composio_client import ComposioClient
+from app.integrations.destination_manager import DestinationManager
+from app.integrations.facebook_connector import FacebookConnector
 from app.integrations.instagram_connector import InstagramConnector
 from app.integrations.linkedin_connector import LinkedInConnector
 from app.integrations.mock_connector import (
+    MockFacebookConnector,
     MockInstagramConnector,
     MockLinkedInConnector,
+    MockSlackConnector,
     MockTwitterConnector,
     MockWhatsAppConnector,
 )
+from app.integrations.slack_connector import SlackConnector
 from app.integrations.twitter_connector import TwitterConnector
 from app.integrations.whatsapp_connector import WhatsAppConnector
 from app.integrations.whatsapp_group_manager import WhatsAppGroupManager
@@ -71,6 +76,7 @@ class AppContainer:
     composio: ComposioClient
     connectors: dict[Platform, BaseConnector]
     group_manager: WhatsAppGroupManager
+    destinations: DestinationManager  # Facebook Pages and Slack channels
     publishing: PublishingService
     orchestrator: OrchestratorAgent
     scheduler: SchedulerService
@@ -198,12 +204,16 @@ def build_connectors(settings: Settings, composio: ComposioClient) -> dict[Platf
             Platform.WHATSAPP: MockWhatsAppConnector(),
             Platform.INSTAGRAM: MockInstagramConnector(),
             Platform.TWITTER: MockTwitterConnector(),
+            Platform.FACEBOOK: MockFacebookConnector(),
+            Platform.SLACK: MockSlackConnector(),
         }
     return {
         Platform.LINKEDIN: LinkedInConnector(settings, composio),
         Platform.WHATSAPP: WhatsAppConnector(settings, composio),
         Platform.INSTAGRAM: InstagramConnector(settings, composio),
         Platform.TWITTER: TwitterConnector(settings, composio),
+        Platform.FACEBOOK: FacebookConnector(settings, composio),
+        Platform.SLACK: SlackConnector(settings, composio),
     }
 
 
@@ -276,10 +286,12 @@ def build_container(
     if not isinstance(whatsapp, GroupCapableConnector):
         raise RuntimeError("WhatsApp connector must support the group interface")
     group_manager = WhatsAppGroupManager(storage, whatsapp)
+    destinations = DestinationManager(storage, connectors)
     policy = RetryPolicy(settings.retry_max_attempts, settings.retry_base_delay_seconds, settings.retry_max_delay_seconds)
     publishing = PublishingService(
         connectors, history, group_manager, policy,
         [settings.generated_images_dir, settings.upload_dir, settings.generated_videos_dir],
+        destinations=destinations,
     )
 
     model = None if runner is not None else build_model(settings)
@@ -293,6 +305,7 @@ def build_container(
         history=history,
         topics=topics,
         group_manager=group_manager,
+        destinations=destinations,
         topic_selector=TopicSelectorAgent(settings, **common),
         web_search=WebSearchAgent(settings, provider=search, **common),
         content_writer=ContentWriterAgent(settings, **common),
@@ -306,7 +319,7 @@ def build_container(
         idea_suggester=IdeaSuggesterAgent(settings, **common),
     )
     scheduler = SchedulerService(settings)
-    schedules = ScheduleManager(settings, storage, history, scheduler, group_manager)
+    schedules = ScheduleManager(settings, storage, history, scheduler, group_manager, destinations)
     session_secret = load_session_secret(settings)
     users = UserStore(storage, settings, session_secret)
     job_runner = ScheduledJobRunner(settings, orchestrator, schedules, users, brands)
@@ -319,6 +332,7 @@ def build_container(
         composio=composio,
         connectors=connectors,
         group_manager=group_manager,
+        destinations=destinations,
         publishing=publishing,
         orchestrator=orchestrator,
         scheduler=scheduler,
