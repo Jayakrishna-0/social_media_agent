@@ -1408,10 +1408,10 @@ orchestrator._run()                            app/web/app.js  fillVideoSection(
 **Entry point A: the pipeline step**
 
 1. [app/agents/orchestrator.py](app/agents/orchestrator.py) → `_run()` → `async with self._step(record, "video")` → `_make_video(record, trigger)`. If `prefs.video_mode != "generate"` the step is SKIPPED. If no generator is configured it is SKIPPED with a warning. Otherwise it calls `self.video_generator.run(self._video_input(...))`.
-2. [app/agents/orchestrator.py](app/agents/orchestrator.py) → `_video_input()` fills in the server defaults (`video_voice`, `video_sfx`, `video_style`) and builds a `VideoInput` (execution_id, topic, angle, content, headline, website_url, call_to_action, aspect, max_seconds, voice, style, sfx). The `micro_loop` style forces a 1x1 loop of at most 12 s with no narration.
+2. [app/agents/orchestrator.py](app/agents/orchestrator.py) → `_video_input()` fills in the server defaults (`video_voice`, `video_sfx`, `video_style`) and builds a `VideoInput` (execution_id, topic, angle, content, headline, website_url, call_to_action, aspect, max_seconds, voice, style, sfx). The `micro_loop` style forces a 16x9 loop of at most 12 s with no narration.
    ```python
-   if style == "micro_loop":  # F2: one square screen that loops; narration would break the loop
-       aspect, max_seconds, voice = "1x1", min(max_seconds, 12), "none"
+   if style == "micro_loop":  # F2: one landscape screen that loops; narration would break the loop
+       aspect, max_seconds, voice = "16x9", min(max_seconds, 12), "none"
    ```
 
 **Entry point B: the "Generate video" button**

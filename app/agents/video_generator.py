@@ -42,7 +42,7 @@ TOOL_NAMES = ("make_voiceover", "preview_film", "render_film", "submit_video")
 SOCIAL_FORMATS = {
     "social": "Pick the format that fits the post best (playbook section 1): F1 capability drop for a new ability or feature, F3 use-case story for a job done end to end, F2 micro-loop for one small interaction. Name the format in submit_video's summary.",
     "capability_drop": "Format F1 capability drop (model: _example_agents-drop.html): title card 1.8 s, then [caption card 1.2 s -> demo 4.5-5 s] x3, end line 2.3 s, logo 1.8 s, about 24 s, hard cuts between scenes.",
-    "micro_loop": "Format F2 micro-loop (model: _example_slack-loop.html): one scene of about 8 s, one interaction, the camera punches in on the action and back out, and the last frame is identical to the first so it loops seamlessly. Check that with preview_film times such as '0.05,4,7.95'.",
+    "micro_loop": "Format F2 micro-loop (model: _example_slack-loop.html, which is square: keep its structure but lay the scene out wide for the canvas size given below): one scene of about 8 s, one interaction, the camera punches in on the action and back out, and the last frame is identical to the first so it loops seamlessly. Check that with preview_film times such as '0.05,4,7.95'.",
     "use_case": "Format F3 use-case story (model: _example_board-brief.html): macro prompt typing the request, sources, result, a big action button, a confirmation bubble, the end line \"Your next {thing},\", logo. About 25 s.",
 }
 

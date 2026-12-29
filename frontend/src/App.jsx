@@ -24,6 +24,9 @@ function LoggedIn({ user, onLogout }) {
   return ready ? <Shell onLogout={onLogout} /> : null;
 }
 
+/* A fresh login always opens on the Dashboard, whatever page the address still shows from before. */
+const toDashboard = () => { window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}#dashboard`); };
+
 export default function App() {
   const toast = useToast();
   const [user, setUser] = useState(undefined); // undefined = checking, null = logged out
@@ -46,7 +49,9 @@ export default function App() {
 
   const onAuthed = async (message) => {
     setApiKey(null); // a normal login replaces any admin key
-    setUser(await api("/api/auth/me"));
+    const me = await api("/api/auth/me");
+    toDashboard();
+    setUser(me);
     toast(message);
   };
 
@@ -59,6 +64,7 @@ export default function App() {
     }
     store.set(KEY_NAME, key, remember);
     setKeyOpen(false);
+    toDashboard();
     setUser(me);
     toast("Logged in as admin");
   };

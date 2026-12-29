@@ -66,7 +66,7 @@ export default function Shell({ onLogout }) {
       <header className="topbar">
         <div className="topbar-inner">
           <a className="brand" href="#dashboard" aria-label="Social Post Studio home">
-            <span className="auth-logo" aria-hidden="true"><LogoMark size={22} /></span>
+            <span className="auth-logo" aria-hidden="true"><LogoMark /></span>
             <span className="brand-name">Social Post <em>Studio</em></span>
           </a>
           <button className="sidebar-toggle" id="sidebar-toggle" type="button" aria-expanded={!collapsed}

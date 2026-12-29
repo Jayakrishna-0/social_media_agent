@@ -2,6 +2,8 @@ import { useEffect, useReducer, useRef, useState } from "react";
 import { api } from "../../api.js";
 import { useToast } from "../../components/Toast.jsx";
 import { ChannelPreview } from "../../components/Preview.jsx";
+import { VideoSection } from "../../components/Result.jsx";
+import { videoRequest } from "../../lib/video.js";
 import { PREVIEW_ORDER } from "../../lib/imageFormats.js";
 import { PLATFORMS } from "../../components/Logos.jsx";
 import { useSession } from "../../session.jsx";
@@ -10,13 +12,40 @@ import { RECURRENCES, pillarOf, toIstInput, whenLabel } from "../../lib/format.j
 const TEXT_LIMITS = {
   linkedin: [3000, 3000], instagram: [2200, 2200], twitter: [280, 280], whatsapp: [4096, 1024], facebook: [5000, 5000], slack: [4000, 4000],
 };
-const SUGGESTIONS = ["Make it shorter", "More casual", "More professional", "Stronger call to action", "Add a question at the end", "Fewer emojis"];
+
+// [emoji shown on the chip, text added to the suggestion box]
+const SUGGESTIONS = [
+  ["✂️", "Make it shorter"], ["😊", "More casual"], ["💼", "More professional"], ["📣", "Stronger call to action"],
+  ["❓", "Add a question at the end"], ["🙂", "Fewer emojis"],
+];
 const WHEN_MODES = [["once", "Post once"], ["repeat", "Repeat on a schedule"]];
 
 const Spin = () => <span className="spinner" aria-hidden="true" />;
 
+/* Whether a draft can be shown under a "Make" choice: Post needs a picture, Video a video, Post + video both;
+   every draft can go out as Text only. */
+export function draftHas(r, media) {
+  const kind = draftKind(r);
+  if (media === "text") return true;
+  if (media === "image") return kind === "image" || kind === "image_video";
+  if (media === "video") return kind === "video" || kind === "image_video";
+  return kind === "image_video";
+}
+
+/* What a draft makes, as in the Feed's "Make" choice: "image" (Post), "video", "image_video" (Post + video) or "text".
+   Read from what was asked for, so drafts still being made are sorted too. */
+export function draftKind(r) {
+  const prefs = r.preferences || {};
+  const payloads = Object.values(r.pending_payloads || {});
+  const video = Boolean(r.video_path || payloads.some((p) => p?.video_path)) || (prefs.video_mode || "none") !== "none";
+  const image = Boolean(r.image_path || payloads.some((p) => p?.image_path)) || (prefs.image_mode || "auto") !== "none";
+  if (video) return image && prefs.media_mix !== "video_only" ? "image_video" : "video";
+  return image ? "image" : "text";
+}
+
 /* One draft in the feed. `onReplace(fresh)` swaps in a regenerated record, `onLeave(id)` removes the card. */
-export default function DraftCard({ record: r, channels = [], onReplace, onLeave }) {
+/* `view` is the Feed's "Make" choice: the card shows, and Schedule / Post now send, only that part of the draft. */
+export default function DraftCard({ record: r, channels = [], view = null, onReplace, onLeave }) {
   const { brandOf, refreshStatus } = useSession();
   const toast = useToast();
   const brand = brandOf(r);
@@ -34,9 +63,14 @@ export default function DraftCard({ record: r, channels = [], onReplace, onLeave
   const [activeRaw, setActive] = useState(null);
   const active = shown.includes(activeRaw) ? activeRaw : shown[0] || null;
   const [suggestion, setSuggestion] = useState("");
-  const [working, setWorking] = useState(null); // "text" | "image" | "schedule" | "post" | "skip" | "gone"
+  const [working, setWorking] = useState(null); // "text" | "image" | "video" | "schedule" | "post" | "skip" | "gone"
   const [error, setError] = useState("");
   const [leaving, setLeaving] = useState(false);
+  // Every draft, as on Create: the post / video (or both, side by side) on top, then the text box, then the suggestions
+  const kind = view || draftKind(r);
+  const hasImage = kind === "image" || kind === "image_video";
+  const showsVideo = kind === "video" || kind === "image_video";
+  const videoRunning = r.video_status === "RUNNING";
   const plannedAhead = r.planned_for && new Date(r.planned_for) > new Date(Date.now() + 60000);
   const [mode, setMode] = useState("once");
   const [recurrence, setRecurrence] = useState("daily");
@@ -49,7 +83,6 @@ export default function DraftCard({ record: r, channels = [], onReplace, onLeave
   const head = (
     <div className="draft-head">
       <div><span className="mention-inline">@{brand ? brand.name : "brand"}</span> <span className="feed-topic">{`· ${pillarOf(r)}`}</span></div>
-      <span className="when">{r.planned_for ? <>Planned for <strong>{whenLabel(r.planned_for)}</strong></> : null}</span>
     </div>
   );
 
@@ -96,10 +129,25 @@ export default function DraftCard({ record: r, channels = [], onReplace, onLeave
     }
   };
 
+  // a new video with the same settings; the video section below shows its progress and swaps it in when it is ready
+  const remakeVideo = async () => {
+    setError("");
+    setWorking("video");
+    try {
+      await saveEdits();
+      await api(`/api/posts/${id}/video`, { method: "POST", json: videoRequest(r) });
+      toast("Making a new video: 3 to 6 minutes");
+      onReplace({ ...r, video_status: "RUNNING" });
+    } catch (err) {
+      setError(err.message);
+      setWorking(null);
+    }
+  };
+
   const leave = (message) => {
     toast(message);
     setLeaving(true);
-    leaveTimer.current = setTimeout(() => onLeave(r.execution_id), 220);
+    leaveTimer.current = setTimeout(() => onLeave(r.execution_id), 130);
     refreshStatus();
   };
 
@@ -113,10 +161,11 @@ export default function DraftCard({ record: r, channels = [], onReplace, onLeave
       await saveEdits();
       let result;
       if (mode === "once" && now) {
-        result = await api(`/api/agent/feed/${id}/post-now`, { method: "POST" });
+        result = await api(`/api/agent/feed/${id}/post-now`, { method: "POST", json: { media: kind } });
       } else {
         // repeat + Post now: no start, so the server posts this draft now and repeats from now
-        const json = mode === "once" ? { when: start } : { when: now ? null : start, end: end || null, repeat: recurrence };
+        const json = mode === "once" ? { when: start, media: kind }
+          : { when: now ? null : start, end: end || null, repeat: recurrence, media: kind };
         result = await api(`/api/agent/feed/${id}/schedule`, { method: "POST", json });
       }
       const repeats = mode === "repeat" ? `, then repeats ${often}` : "";
@@ -140,42 +189,68 @@ export default function DraftCard({ record: r, channels = [], onReplace, onLeave
   const skipped = Object.entries(payloads.rejected || {});
   const labels = mode === "once" ? ["Schedule", "Post now"] : ["Schedule posts", "Post now and repeat"];
 
+  const countNode = (
+    <div className={`draft-count${main && value.length > max ? " over" : ""}`}>
+      {main ? <><span>{saved[main] !== value ? "Unsaved changes" : "Saved"}</span><span>{`${value.length} / ${max}`}</span></> : null}
+    </div>
+  );
+  const textBox = (
+    <textarea aria-label="Post text" value={value} disabled={!main}
+      onChange={(e) => { texts[main] = e.target.value; redraw(); }}
+      onBlur={() => { saveEdits().catch((err) => setError(err.message)); }} />
+  );
+  const chips = (
+    <div className="suggest-chips">
+      {SUGGESTIONS.map(([emoji, s]) => <button key={s} type="button" onClick={() => addSuggestion(s)}><span aria-hidden="true">{emoji}</span> {s}</button>)}
+    </div>
+  );
+  const ideaBox = (
+    <textarea placeholder="e.g. mention our free trial, use a blue background, sound more playful" maxLength={600}
+      value={suggestion} onChange={(e) => setSuggestion(e.target.value)} />
+  );
+
   return (
-    <div className={`card draft${busy ? " busy" : ""}${leaving ? " leaving" : ""}`} data-id={r.execution_id}>
+    <div className={`card draft draft-pair draft-kind-${kind}${busy ? " busy" : ""}${leaving ? " leaving" : ""}`} data-id={r.execution_id}>
       {head}
       <div className="draft-media-col">
-        <ChannelPreview record={r} platforms={shown} fallback={platforms[0]} texts={texts} rejected={rejectedMap} active={active} onActive={setActive} />
+        <ChannelPreview record={r} platforms={shown} fallback={platforms[0]} texts={texts} rejected={rejectedMap} active={active} onActive={setActive} show={kind} />
       </div>
-      <div className="draft-text">
-        <p className="section-title">Text</p>
-        {r.content_headline ? <h3>{r.content_headline}</h3> : null}
-        <textarea aria-label="Post text" value={value} disabled={!main}
-                    onChange={(e) => { texts[main] = e.target.value; redraw(); }}
-          onBlur={() => { saveEdits().catch((err) => setError(err.message)); }} />
-        <div className={`draft-count${main && value.length > max ? " over" : ""}`}>
-          {main ? <><span>{saved[main] !== value ? "Unsaved changes" : "Saved"}</span><span>{`${value.length} / ${max}`}</span></> : null}
-        </div>
-        {skipped.length ? (
-          <p className="hint">{`Won’t be posted: ${skipped.map(([p, why]) => `${PLATFORMS[p]?.label || p} (${why})`).join("; ")}`}</p>
-        ) : null}
-        <div className="suggest">
-          <label className="field-label">Suggestions for the AI <em className="muted">(optional)</em></label>
-          <div className="suggest-chips">
-            {SUGGESTIONS.map((s) => <button key={s} type="button" onClick={() => addSuggestion(s)}>{s}</button>)}
+      {/* the text box (full row), then the suggestions with the buttons */}
+      <div className="draft-pair-boxes">
+        <div className="draft-text">
+          <div className="draft-text-head">
+            <p className="section-title">Edit your content here</p>
+            {countNode}
           </div>
-          <textarea placeholder="e.g. mention our free trial, use a blue background, sound more playful" maxLength={600}
-            value={suggestion} onChange={(e) => setSuggestion(e.target.value)} />
-          <div className="suggest-actions">
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => regenerate("text")}>
-              {working === "text" ? <><Spin />Rewriting…</> : "↻ Regenerate text"}
+          {r.content_headline ? <h3 className="draft-pair-title" title={r.content_headline}>{r.content_headline}</h3> : null}
+          {textBox}
+        </div>
+        <div className="suggest">
+          <div className="draft-text-head"><p className="section-title">Suggestions for the AI <em className="muted">(optional)</em></p></div>
+          {chips}
+          {ideaBox}
+          <div className="pv-actions draft-pair-actions" role="group" aria-label="Change this post">
+            {hasImage ? (
+              <button type="button" className="btn btn-sm pv-act pv-act-image" disabled={busy} onClick={() => regenerate("image")}>
+                {working === "image" ? <><Spin />Designing…</> : "Regenerate image"}
+              </button>
+            ) : null}
+            <button type="button" className="btn btn-sm pv-act pv-act-text" disabled={busy} onClick={() => regenerate("text")}>
+              {working === "text" ? <><Spin />Writing…</> : "Regenerate content"}
             </button>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => regenerate("image")}>
-              {working === "image" ? <><Spin />Drawing…</> : "↻ Regenerate image"}
-            </button>
+            {showsVideo ? (
+              <button type="button" className="btn btn-sm pv-act pv-act-video" disabled={busy || videoRunning} onClick={remakeVideo}>
+                {working === "video" ? <><Spin />Starting…</> : videoRunning ? <><Spin />Making video…</> : "Regenerate video"}
+              </button>
+            ) : null}
           </div>
         </div>
       </div>
       <div className="draft-foot">
+        {kind === "video" || kind === "image_video" ? <VideoSection record={r} player={false} onRecord={onReplace} /> : null}
+        {skipped.length ? (
+          <p className="hint">{`Won’t be posted: ${skipped.map(([p, why]) => `${PLATFORMS[p]?.label || p} (${why})`).join("; ")}`}</p>
+        ) : null}
         <div className="form-error" role="alert" hidden={!error}>{error}</div>
         <div className="draft-when">
           <p className="section-title">When?</p>

@@ -5,12 +5,27 @@ const LABEL = { COMPLETED: "Done", RUNNING: "Running", FAILED: "Failed", SKIPPED
 const CLASS = { COMPLETED: "done", RUNNING: "running", FAILED: "failed", SKIPPED: "skipped" };
 const MARK = { COMPLETED: "✓", FAILED: "×", SKIPPED: "–" };
 
-/** The classic renderSteps: the pipeline steps with their state. */
-export function ExecutionSteps({ steps = {}, errors = [] }) {
+const FINISHED = new Set(["COMPLETED", "FAILED", "SKIPPED"]);
+
+/** The steps to list, [key, label, state], ticked strictly from top to bottom.
+ *  The server writes the captions while the image and video are being made, so a later step can finish first:
+ *  it stays Pending here until every step above it has finished. */
+export function stepsInOrder(steps = {}, { image = true, video = true } = {}) {
+  const listed = STEPS.filter(([key]) => (key !== "image" || image) && (key !== "video" || video));
+  const stateOf = (key) => steps[key] || "PENDING";
+  const current = listed.findIndex(([key]) => !FINISHED.has(stateOf(key)));
+  const started = listed.some(([key]) => stateOf(key) !== "PENDING");
+  return listed.map(([key, label], i) => {
+    if (current === -1 || i < current) return [key, label, stateOf(key)];
+    return [key, label, i === current && started ? "RUNNING" : "PENDING"];
+  });
+}
+
+/** The pipeline steps with their state. `image` / `video`: whether this post has one (its step is left out otherwise). */
+export function ExecutionSteps({ steps = {}, errors = [], image = true, video = true }) {
   return (
     <ol className="steps">
-      {STEPS.map(([key, label]) => {
-        const state = steps[key] || "PENDING";
+      {stepsInOrder(steps, { image, video }).map(([key, label, state]) => {
         const mark = state === "RUNNING" ? <span className="spinner" />
           : MARK[state] || (state === "PENDING" ? <span className="dot-pending" /> : "");
         return (
@@ -49,14 +64,14 @@ export async function followExecution(executionId, onUpdate, isCancelled = () =>
 }
 
 /** The "Creating your post…" card. */
-export function Progress({ steps, errors, video }) {
+export function Progress({ steps, errors, image = true, video }) {
   return (
     <div className="card">
       <div className="card-head progress-head">
         <h2>Creating your post…</h2>
         <span className="progress-badge"><span className="progress-dot" aria-hidden="true" />In progress</span>
       </div>
-      <ExecutionSteps steps={steps} errors={errors} />
+      <ExecutionSteps steps={steps} errors={errors} image={image} video={Boolean(video)} />
       <p className="progress-note">
         <span className="progress-i" aria-hidden="true">i</span>
         {video

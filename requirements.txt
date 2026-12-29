@@ -1,4 +1,4 @@
-CPU-only PyTorch (the server has no GPU) - must stay above sentence-transformers
+# CPU-only PyTorch (the server has no GPU) - must stay above sentence-transformers
 --extra-index-url https://download.pytorch.org/whl/cpu
 torch==2.16.0+cpu
 

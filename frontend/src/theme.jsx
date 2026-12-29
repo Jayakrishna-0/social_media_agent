@@ -12,7 +12,7 @@ export function useTheme() {
     root.setAttribute("data-theme", next);
     setTheme(next);
     clearTimeout(window.__themeTimer);
-    window.__themeTimer = setTimeout(() => root.classList.remove("theme-switching"), 400);
+    window.__themeTimer = setTimeout(() => root.classList.remove("theme-switching"), 160);
     try { localStorage.setItem(KEY, next); } catch { /* not saved */ }
   }, []);
   useEffect(() => { setTheme(read()); }, []);

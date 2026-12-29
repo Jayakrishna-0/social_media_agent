@@ -3,7 +3,8 @@ import { api } from "../api.js";
 import { useToast } from "../components/Toast.jsx";
 import { EmptyState } from "../components/Badges.jsx";
 import { useSession } from "../session.jsx";
-import DraftCard from "./feed/DraftCard.jsx";
+import DraftCard, { draftHas } from "./feed/DraftCard.jsx";
+import { PlatformBadge } from "../components/Logos.jsx";
 
 const MEDIA = [["image", "Image"], ["video", "Video"], ["image_video", "Image + video"], ["text", "Text only"]];
 const PLATFORM_CHOICES = [
@@ -14,7 +15,7 @@ const VIDEO_STYLES = [
   ["social", "Social clip: Claude picks the format"],
   ["capability_drop", "Capability drop (“X can now…”)"],
   ["use_case", "Use-case story"],
-  ["micro_loop", "Micro-loop (square, loops, no voice, up to 12 s)"],
+  ["micro_loop", "Micro-loop (loops, no voice, up to 12 s)"],
   ["launch", "Launch film (headline scenes)"],
 ];
 const VOICES = [
@@ -132,6 +133,10 @@ export default function Feed() {
   };
 
   const noBrands = !brands.length;
+  // the list follows the "Make" choice: every draft that has that part (a Post + video draft shows under Post as its
+  // post, under Video as its video, under Text only as its text), and only that part is shown and posted
+  const mediaLabel = (MEDIA.find(([m]) => m === media) || [, ""])[1];
+  const visible = (items || []).filter((i) => draftHas(i, media));
   const currentName = brands.find((b) => b.brand_id === brandId)?.name;
 
   return (
@@ -154,12 +159,6 @@ export default function Feed() {
               ))}
             </div></div>
         </div>
-        <div className="field"><span className="field-label">Post to</span>
-          <div className="chip-row" id="gen-platforms">
-            {PLATFORM_CHOICES.map(([p, label]) => (
-              <label key={p} className="chip"><input type="checkbox" value={p} checked={platforms.includes(p)} onChange={() => togglePlatform(p)} /> {label}</label>
-            ))}
-          </div></div>
         <label className="field gen-video-len" id="gen-video-len" hidden={!makesVideo}><span>Video length</span>
           <span className="duration-field"><input type="number" id="gen-video-seconds" min="5" max="60" step="1" value={seconds}
             inputMode="numeric" aria-label="Video length in seconds" onChange={(e) => setSeconds(e.target.value)} /><span>seconds</span></span>
@@ -170,7 +169,7 @@ export default function Feed() {
               {VIDEO_STYLES.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
             </select></label>
           <label className="field"><span>Voice-over</span>
-            {/* a micro-loop is a silent square loop: the voice-over choice does not apply */}
+            {/* a micro-loop is a silent loop: the voice-over choice does not apply */}
             <select id="gen-video-voice" value={voice} disabled={style === "micro_loop"} onChange={(e) => setVoice(e.target.value)}>
               {VOICES.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
             </select></label>
@@ -178,10 +177,23 @@ export default function Feed() {
         </div>
         <p className="hint" id="gen-hint">{notes.join(" ")}</p>
         <div className="form-error" id="gen-error" role="alert" hidden={!formError}>{formError}</div>
-        <div className="gen-actions">
-          <button className="btn btn-primary" type="submit" id="gen-submit" disabled={starting}>
-            {starting ? <><span className="spinner" aria-hidden="true" />Starting…</> : "Make posts"}
-          </button>
+        {/* Post to (left) and Make posts (right) on one row */}
+        <div className="gen-send-row">
+          <div className="field"><span className="field-label">Post to</span>
+            {/* the networks' own logos, as on Create: click a logo to post there (the name shows on hover) */}
+            <div className="logo-pick" id="gen-platforms" role="group" aria-label="Post to">
+              {PLATFORM_CHOICES.map(([p, label]) => (
+                <label key={p} className="logo-pick-item" title={label}>
+                  <input type="checkbox" value={p} aria-label={label} checked={platforms.includes(p)} onChange={() => togglePlatform(p)} />
+                  <PlatformBadge platform={p} />
+                </label>
+              ))}
+            </div></div>
+          <div className="gen-actions">
+            <button className="btn btn-primary" type="submit" id="gen-submit" disabled={starting}>
+              {starting ? <><span className="spinner" aria-hidden="true" />Starting…</> : "Make posts"}
+            </button>
+          </div>
         </div>
       </form>
 
@@ -200,10 +212,12 @@ export default function Feed() {
       <div id="feed-list" className="draft-list">
         {noBrands || items === null ? null
           : loadError ? <EmptyState title="Could not load your feed" text={loadError} />
-          : items.length ? items.map((i) => (
-            <DraftCard channels={platforms} key={`${i.execution_id}:${i.status}:${revs[i.execution_id] || 0}`} record={i} onReplace={replaceItem} onLeave={removeItem} />
+          : visible.length ? visible.map((i) => (
+            <DraftCard channels={platforms} view={media} key={`${i.execution_id}:${i.status}:${revs[i.execution_id] || 0}`} record={i} onReplace={replaceItem} onLeave={removeItem} />
           ))
-          : <EmptyState title={`No drafts for @${currentName || "this brand"}`} text="Choose what to make above and press “Make posts”." />}
+          : <EmptyState title={`No ${mediaLabel} drafts for @${currentName || "this brand"}`}
+              text={items.length ? `Your other drafts are under the other “Make” choices. Press “Make posts” to make ${mediaLabel} drafts.`
+                : "Choose what to make above and press “Make posts”."} />}
       </div>
     </section>
   );
