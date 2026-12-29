@@ -28,7 +28,7 @@ function Feature({ href, title, desc, value, unit, icon }) {
         <strong>{title}</strong>
         <small>{desc}</small>
       </span>
-      <span className="dash-feature-count"><b>{value ?? "–"}</b><em>{unit}</em></span>
+      <span className="dash-feature-count"><b className={typeof value === "string" ? "is-word" : undefined}>{value ?? "–"}</b><em>{unit}</em></span>
     </a>
   );
 }

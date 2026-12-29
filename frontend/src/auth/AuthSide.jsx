@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { PlatformLogo } from "../components/Logos.jsx";
+import logoUrl from "../assets/logo.png";
 
 const reduced = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 const STEP_MS = 5200;
@@ -7,11 +8,7 @@ const TARGET = 12480;
 const CHANNELS = [["linkedin", "LinkedIn"], ["instagram", "Instagram"], ["twitter", "X"], ["whatsapp", "WhatsApp"]];
 const DOT_COLORS = ["#7dd3fc", "#ffffff", "#93c5fd", "#fbbf24"];
 
-export const LogoMark = ({ size = 26 }) => (
-  <svg viewBox="0 0 24 24" width={size} height={size}>
-    <path d="M3 10.5v3a1 1 0 0 0 1 1h2.5l5.5 4V5.5l-5.5 4H4a1 1 0 0 0-1 1zM15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-  </svg>
-);
+export const LogoMark = () => <img src={logoUrl} alt="" />;
 
 /* The three-step story that loops (write it, swipe it, post it). Purely decorative. */
 function Story({ storyRef }) {
